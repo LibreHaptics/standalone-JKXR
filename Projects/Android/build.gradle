@@ -22,10 +22,21 @@ allprojects {
 
 apply plugin: 'com.android.application'
 
+// Release signing: supports gitignored keystore.properties at repo root (../../keystore.properties)
+// or Gradle -Pkey.store / -Pkey.store.password / -Pkey.alias / -Pkey.alias.password.
+// Falls back to android.debug.keystore if neither is present so local builds remain installable.
+def keystorePropertiesFile = file("../../keystore.properties")
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
+def hasCliKeystore = project.hasProperty('key.store') && project.hasProperty('key.store.password') &&
+        project.hasProperty('key.alias') && project.hasProperty('key.alias.password')
+
 android {
     namespace "com.drbeef.jkxr"
     compileSdk 34
-    ndkVersion "26.1.10909125"
+    ndkVersion project.hasProperty('ndkVersion') ? project.getProperty('ndkVersion') : '25.1.8937393'
 
     // This is the name of the generated APK file, which will have
     // -debug.apk or -release.apk appended to it.
@@ -40,6 +51,8 @@ android {
 
     defaultConfig {
         applicationId "com.drbeef." + project.archivesBaseName
+        versionCode 71
+        versionName "1.2.0.1"
         minSdk 29
         targetSdk 34
 
@@ -63,32 +76,40 @@ android {
     }
 
     signingConfigs {
-        def keystorePath = (project.hasProperty('key.store')) ?
-                new File(project.getProperty('key.store')) :
-                project.file('android.debug.keystore')
+        def debugKeystorePath = project.file('android.debug.keystore')
 
-        def keystorePassword = (project.hasProperty('key.store.password')) ?
-                project.getProperty('key.store.password') : 'android'
+        def releaseKeystorePath = debugKeystorePath
+        def releaseKeystorePassword = 'android'
+        def releaseKeyAlias = 'androiddebugkey'
+        def releaseKeyPassword = 'android'
 
-        def keystoreKeyAlias = (project.hasProperty('key.alias')) ?
-                project.getProperty('key.alias') : 'androiddebugkey'
-
-        def keystoreKeyPassword = (project.hasProperty('key.alias.password')) ?
-                project.getProperty('key.alias.password') : 'android'
+        if (hasCliKeystore) {
+            releaseKeystorePath = new File(project.getProperty('key.store'))
+            releaseKeystorePassword = project.getProperty('key.store.password')
+            releaseKeyAlias = project.getProperty('key.alias')
+            releaseKeyPassword = project.getProperty('key.alias.password')
+        } else if (keystorePropertiesFile.exists()) {
+            def propStoreFile = keystoreProperties['storeFile']
+            releaseKeystorePath = new File(propStoreFile).isAbsolute() ?
+                    new File(propStoreFile) : new File(keystorePropertiesFile.parentFile, propStoreFile)
+            releaseKeystorePassword = keystoreProperties['storePassword']
+            releaseKeyAlias = keystoreProperties['keyAlias']
+            releaseKeyPassword = keystoreProperties['keyPassword']
+        }
 
         debug {
-            storeFile keystorePath
-            storePassword keystorePassword
-            keyAlias keystoreKeyAlias
-            keyPassword keystoreKeyPassword
+            storeFile debugKeystorePath
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
             v2SigningEnabled true
         }
 
         release {
-            storeFile keystorePath
-            storePassword keystorePassword
-            keyAlias keystoreKeyAlias
-            keyPassword keystoreKeyPassword
+            storeFile releaseKeystorePath
+            storePassword releaseKeystorePassword
+            keyAlias releaseKeyAlias
+            keyPassword releaseKeyPassword
             v2SigningEnabled true
         }
     }

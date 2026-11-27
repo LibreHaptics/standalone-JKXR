@@ -278,3 +278,10 @@ JKXR-PCVR-Installer/JKA/base/GGDynamicWeapons.pk3
 JKXR-PCVR-Installer/JKA/base/Episode3blades.pk3
 JKXR-PCVR-Installer/JKA/base/DT_Stormtrooper_ROTJ_SP.pk3
 JKXR-PCVR-Installer/JKA/base/DT_Stormtrooper_ROTJ.pk3
+
+# LibreHaptics local signing & host test artifacts
+keystore.properties
+*.keystore
+!Projects/Android/android.debug.keystore
+build_test_lh_jkxr*
+!librehaptics-mod.json
