@@ -1,0 +1,32 @@
+name: Build & Release APK
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.2.0.1)"
+        required: false
+        default: ""
+      publish_release:
+        description: "Publish GitHub Release (false = test artifact only)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    uses: LibreHaptics/.github/.github/workflows/reusable-android-mod-release.yml@main
+    with:
+      build_script: "./build_jkxr_lh.sh"
+      apk_glob: "JKXR-*-arm64.apk"
+      release_asset_prefix: "JKXR"
+      compile_sdk: "34"
+      ndk_version: "25.1.8937393"
+      tag: ${{ inputs.tag }}
+      publish_release: ${{ github.event_name == 'push' || inputs.publish_release }}
+    secrets: inherit
