@@ -28,6 +28,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "FxScheduler.h"
 
 #include "../game/anims.h"
+#include <VrClientInfo.h>
+#include <VrLibreHaptics.h>
 
 extern void CG_TryPlayCustomSound( vec3_t origin, int entityNum, soundChannel_t channel, const char *soundName, int customSoundSet );
 
@@ -289,6 +291,9 @@ void CG_EntityEvent( centity_t *cent, vec3_t position ) {
 	//
 	case EV_FOOTSTEP:
 		DEBUGNAME("EV_FOOTSTEP");
+		if ( cent->gent && cent->gent->s.number == 0 ) {
+			LH_JKXR_ProcessFootstep( 0.85f );
+		}
 		if (cg_footsteps.integer) {
 			if ( cent->gent && cent->gent->s.number == 0 && !cg.renderingThirdPerson )//!cg_thirdPerson.integer )
 			{//Everyone else has keyframed footsteps in animsounds.cfg
@@ -299,6 +304,9 @@ void CG_EntityEvent( centity_t *cent, vec3_t position ) {
 		break;
 	case EV_FOOTSTEP_METAL:
 		DEBUGNAME("EV_FOOTSTEP_METAL");
+		if ( cent->gent && cent->gent->s.number == 0 ) {
+			LH_JKXR_ProcessFootstep( 0.90f );
+		}
 		if (cg_footsteps.integer)
 		{
 			if ( cent->gent && cent->gent->s.number == 0 && !cg.renderingThirdPerson )//!cg_thirdPerson.integer )
@@ -337,6 +345,7 @@ void CG_EntityEvent( centity_t *cent, vec3_t position ) {
 			// smooth landing z changes
 			cg.landChange = -8;
 			cg.landTime = cg.time;
+			LH_JKXR_ProcessLanding( 0.45f );
 		}
 		//FIXME: maybe kick up some dust?
 		break;
@@ -359,6 +368,7 @@ void CG_EntityEvent( centity_t *cent, vec3_t position ) {
 			// smooth landing z changes
 			cg.landChange = -16;
 			cg.landTime = cg.time;
+			LH_JKXR_ProcessLanding( 0.80f );
 		}
 		//FIXME: maybe kick up some dust?
 		break;
@@ -371,6 +381,7 @@ void CG_EntityEvent( centity_t *cent, vec3_t position ) {
 			// smooth landing z changes
 			cg.landChange = -24;
 			cg.landTime = cg.time;
+			LH_JKXR_ProcessLanding( 1.15f );
 		}
 		//FIXME: maybe kick up some dust?
 		break;
@@ -426,6 +437,9 @@ void CG_EntityEvent( centity_t *cent, vec3_t position ) {
 	case EV_WATER_TOUCH:
 		DEBUGNAME("EV_WATER_TOUCH");
 		cgi_S_StartSound (NULL, es->number, CHAN_AUTO, cgs.media.watrInSound );
+		if ( clientNum == cg.predicted_player_state.clientNum ) {
+			LH_JKXR_ProcessWaterSplash( false );
+		}
 		break;
 
 	case EV_WATER_LEAVE:
@@ -436,6 +450,9 @@ void CG_EntityEvent( centity_t *cent, vec3_t position ) {
 	case EV_WATER_UNDER:
 		DEBUGNAME("EV_WATER_UNDER");
 		cgi_S_StartSound (NULL, es->number, CHAN_AUTO, cgs.media.watrUnSound );
+		if ( clientNum == cg.predicted_player_state.clientNum ) {
+			LH_JKXR_ProcessWaterSplash( true );
+		}
 		break;
 
 	case EV_WATER_CLEAR:
@@ -479,6 +496,24 @@ void CG_EntityEvent( centity_t *cent, vec3_t position ) {
 			if ( es->number == cg.snap->ps.clientNum ) {
 				CG_ItemPickup( index, bHadItem );
 				cgi_HapticEvent("pickup_weapon", 0, 0, 80, 0, 0);
+				const bool rh = ( vr != NULL ) ? vr->right_handed : true;
+				switch ( item->giType ) {
+					case IT_HEALTH:
+						LH_JKXR_ProcessPickup( LH_JKXR_PICKUP_HEALTH, item->quantity, rh );
+						break;
+					case IT_ARMOR:
+						LH_JKXR_ProcessPickup( LH_JKXR_PICKUP_SHIELD, item->quantity, rh );
+						break;
+					case IT_AMMO:
+						LH_JKXR_ProcessPickup( LH_JKXR_PICKUP_AMMO, item->quantity, rh );
+						break;
+					case IT_WEAPON:
+						LH_JKXR_ProcessPickup( LH_JKXR_PICKUP_WEAPON, 1, rh );
+						break;
+					default:
+						LH_JKXR_ProcessPickup( LH_JKXR_PICKUP_ITEM, 1, rh );
+						break;
+				}
 			}
 		}
 		break;
@@ -513,6 +548,9 @@ void CG_EntityEvent( centity_t *cent, vec3_t position ) {
 		}
 
 		cgi_HapticEvent("weapon_switch", 0, 0, 100, 0, 0);
+		if ( es->number == cg.snap->ps.clientNum ) {
+			LH_JKXR_ProcessUiEvent( LH_JKXR_UI_WEAPON_SWITCH, LH_JKXR_HAND_DOMINANT, (vr != NULL) ? vr->right_handed : true );
+		}
 
 		// FIXME: if it happens that you don't want the saber to play the switch sounds, feel free to modify this bit.
 		if ( weaponData[cg.weaponSelect].selectSnd[0] )

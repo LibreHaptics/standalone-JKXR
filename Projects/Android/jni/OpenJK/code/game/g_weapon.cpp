@@ -32,6 +32,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "g_vehicles.h"
 #include "w_local.h"
 #include "../cgame/cg_local.h"
+#include <VrClientInfo.h>
+#include <VrLibreHaptics.h>
 
 vec3_t	forwardVec, vrightVec, up;
 vec3_t	muzzle;
@@ -1120,6 +1122,17 @@ void FireVehicleWeapon( gentity_t *ent, qboolean alt_fire )
 					pVeh->m_Muzzles[i].m_iMuzzleWait = level.time + cumulativeDelay;
 				}
 			}
+
+			if ( ( cumulativeDelay || cumulativeAmmo ) && pVeh->m_pPilot &&
+			     ((gentity_t *)pVeh->m_pPilot)->s.number == 0 ) {
+				LH_JKXR_ProcessWeaponFire(
+					LH_JKXR_WEAP_VEHICLE,
+					alt_fire ? true : false,
+					0.0f,
+					( vr != NULL ) ? vr->right_handed : true,
+					true
+				);
+			}
 		}
 	}
 }
@@ -1381,6 +1394,34 @@ void FireWeapon( gentity_t *ent, qboolean alt_fire )
 	}
 
 	// fire the specific weapon
+	if ( ent && ent->s.number == 0 && ent->client &&
+	     ent->s.weapon != WP_SABER && ent->s.weapon != WP_MELEE &&
+	     !( ent->s.weapon == WP_TUSKEN_RIFLE && !alt_fire ) ) {
+		LH_JKXR_WeaponId lhWeap = LH_JKXR_MapOpenJkWeapon( ent->s.weapon );
+		if ( lhWeap != LH_JKXR_WEAP_NONE && lhWeap != LH_JKXR_WEAP_SABER && lhWeap != LH_JKXR_WEAP_MELEE ) {
+			float chargeNorm = 0.0f;
+			int chargeElapsed = level.time - ent->client->ps.weaponChargeTime;
+			if ( ent->client->ps.weaponChargeTime > 0 && chargeElapsed > 0 ) {
+				if ( (ent->s.weapon == WP_BRYAR_PISTOL || ent->s.weapon == WP_BLASTER_PISTOL) && alt_fire ) {
+					chargeNorm = (float)chargeElapsed / ( 5.0f * BRYAR_CHARGE_UNIT );
+				} else if ( ent->s.weapon == WP_BOWCASTER && !alt_fire ) {
+					chargeNorm = (float)chargeElapsed / ( 5.0f * BOWCASTER_CHARGE_UNIT );
+				} else if ( ent->s.weapon == WP_DISRUPTOR && alt_fire ) {
+					chargeNorm = (float)chargeElapsed / ( 10.0f * DISRUPTOR_CHARGE_UNIT );
+				} else if ( ent->s.weapon == WP_DEMP2 && alt_fire ) {
+					chargeNorm = (float)chargeElapsed / ( 3.0f * DEMP2_CHARGE_UNIT );
+				}
+			}
+			LH_JKXR_ProcessWeaponFire(
+				lhWeap,
+				alt_fire ? true : false,
+				chargeNorm,
+				( vr != NULL ) ? vr->right_handed : true,
+				( vr != NULL ) ? vr->weapon_stabilised : false
+			);
+		}
+	}
+
 	switch( ent->s.weapon )
 	{
 	// Player weapons

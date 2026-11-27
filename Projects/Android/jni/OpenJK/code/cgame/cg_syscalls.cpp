@@ -22,6 +22,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "cg_headers.h"
+#include <VrClientInfo.h>
+#include <VrLibreHaptics.h>
 
 // this file is only included when building a dll
 
@@ -486,6 +488,16 @@ void	cgi_R_WorldEffectCommand( const char *command )
 }
 
 int cgi_HapticEvent( char *description, int position, int channel, int intensity, float yaw, float height) {
+	if ( description && description[0] ) {
+		const bool rh = ( vr != NULL ) ? vr->right_handed : true;
+		const bool is_right = ( channel == 1 ) ? true : ( ( channel == 2 ) ? false : rh );
+		const LH_JKXR_HandSel hand = ( is_right == rh ) ? LH_JKXR_HAND_DOMINANT : LH_JKXR_HAND_OFFHAND;
+		if ( strcmp( description, "use_button" ) == 0 ) {
+			LH_JKXR_ProcessUiEvent( LH_JKXR_UI_USE_BUTTON, hand, rh );
+		} else if ( strcmp( description, "selector_icon" ) == 0 ) {
+			LH_JKXR_ProcessUiEvent( LH_JKXR_UI_SELECTOR_TICK, hand, rh );
+		}
+	}
 	return Q_syscall( CG_HAPTICEVENT, description, position, channel, intensity, PASSFLOAT(yaw), PASSFLOAT(height));
 }
 

@@ -27,6 +27,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "g_functions.h"
 #include "wp_saber.h"
 #include "bg_local.h"			   
+#include <VrClientInfo.h>
+#include <VrLibreHaptics.h>
 
 extern qboolean InFront( vec3_t spot, vec3_t from, vec3_t fromAngles, float threshHold = 0.0f );
 qboolean LogAccuracyHit( gentity_t *target, gentity_t *attacker );
@@ -745,6 +747,14 @@ void G_MissileImpact( gentity_t *ent, trace_t *trace, int hitLoc=HL_NONE )
 					if ( other->owner && other->owner->client )
 					{
 						other->owner->client->ps.saberEventFlags |= SEF_DEFLECTED;
+						if ( other->owner->s.number == 0 && !other->owner->client->ps.saberInFlight ) {
+							LH_JKXR_ProcessSaberEvent(
+								LH_JKXR_SABER_DEFLECT,
+								LH_JKXR_HAND_DOMINANT,
+								( vr != NULL ) ? vr->right_handed : true,
+								1.0f
+							);
+						}
 					}
 					//do the effect
 					VectorCopy( ent->s.pos.trDelta, diff );

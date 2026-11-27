@@ -27,6 +27,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "bg_local.h"
 #include "../cgame/cg_local.h"
 #include "b_local.h"
+#include <VrClientInfo.h>
+#include <VrLibreHaptics.h>
 
 #ifdef _DEBUG
 	#include <float.h>
@@ -844,6 +846,14 @@ extern bool WP_DoingMoronicForcedAnimationForForcePowers(gentity_t *ent);
 					if ( other->owner && other->owner->client )
 					{
 						other->owner->client->ps.saberEventFlags |= SEF_DEFLECTED;
+						if ( other->owner->s.number == 0 && !other->owner->client->ps.saberInFlight ) {
+							LH_JKXR_ProcessSaberEvent(
+								LH_JKXR_SABER_DEFLECT,
+								LH_JKXR_HAND_DOMINANT,
+								( vr != NULL ) ? vr->right_handed : true,
+								1.0f
+							);
+						}
 					}
 					//do the effect
 					VectorCopy( ent->s.pos.trDelta, diff );

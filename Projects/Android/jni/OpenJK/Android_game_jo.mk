@@ -175,6 +175,7 @@ JK2_SRC = \
 	${SHARED_PATH}/qcommon/q_string.c \
 	${SHARED_PATH}/qcommon/safe/string.cpp \
 	${SHARED_PATH}/qcommon/safe/files.cpp \
+	JKXR/VrLibreHaptics.cpp \
 	
 
 LOCAL_SRC_FILES += $(JK2_SRC) 

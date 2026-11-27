@@ -28,6 +28,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "g_functions.h"
 #include "g_items.h"
 #include "wp_saber.h"
+#include <VrClientInfo.h>
+#include <VrLibreHaptics.h>
 
 extern qboolean	missionInfo_Updated;
 
@@ -1231,4 +1233,7 @@ void ItemUse_Bacta(gentity_t *ent)
 	ent->client->ps.inventory[INV_BACTA_CANISTER]--;
 
 	G_SoundOnEnt( ent, CHAN_VOICE, va( "sound/weapons/force/heal%d.mp3", Q_irand( 1, 4 ) ) );
+	if ( ent->s.number == 0 ) {
+		LH_JKXR_ProcessUiEvent( LH_JKXR_UI_BACTA_HEAL, LH_JKXR_HAND_DOMINANT, (vr != NULL) ? vr->right_handed : true );
+	}
 }

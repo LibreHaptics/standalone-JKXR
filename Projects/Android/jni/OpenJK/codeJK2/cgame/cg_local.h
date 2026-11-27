@@ -695,6 +695,18 @@ extern vmCvar_t vr_weapon_adjustment_18;
 extern vmCvar_t vr_weapon_adjustment_19;
 extern vmCvar_t vr_weapon_adjustment_20;
 extern vmCvar_t vr_weapon_adjustment_22;
+
+extern vmCvar_t lh_enable;
+extern vmCvar_t lh_host;
+extern vmCvar_t lh_port;
+extern vmCvar_t lh_intensity;
+extern vmCvar_t lh_heartbeat;
+extern vmCvar_t lh_force_fx;
+extern vmCvar_t lh_saber_fx;
+extern vmCvar_t lh_footsteps;
+extern vmCvar_t lh_debug;
+
+void CG_SyncLibreHapticsConfig( void );
 void CG_NewClientinfo( int clientNum );
 //
 // cg_main.c

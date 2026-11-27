@@ -29,6 +29,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "../game/anims.h"
 #include <bg_local.h>
 #include <VrClientInfo.h>
+#include <VrLibreHaptics.h>
 
 extern void CG_LightningBolt( centity_t *cent, vec3_t origin );
 
@@ -1357,6 +1358,9 @@ void CG_AddViewWeapon( playerState_t *ps )
 
 		int position = vr->weapon_stabilised ? 4 : (vr->right_handed ? 2 : 1);
 		cgi_HapticEvent("RTCWQuest:fire_tesla", position, 0, 60 * val, 0, 0);
+		if ( cg.stereoView != STEREO_RIGHT ) {
+			LH_JKXR_ProcessWeaponCharge( (vr != NULL) ? vr->right_handed : true, val );
+		}
 
 		val += Q_flrand(0.0f, 1.0f) * 0.5f;
 
@@ -3310,6 +3314,9 @@ void CG_FireWeapon( centity_t *cent, qboolean alt_fire )
 		switch (ent->weapon) {
 			case WP_SABER:
 				cgi_HapticEvent("chainsaw_fire", position, 0, 40, 0, 0);
+				if ( cg.stereoView != STEREO_RIGHT ) {
+					LH_JKXR_ProcessSaberEvent( LH_JKXR_SABER_SWING, LH_JKXR_HAND_DOMINANT, (vr != NULL) ? vr->right_handed : true, 1.0f );
+				}
 				break;
 			case WP_MELEE:
 				{

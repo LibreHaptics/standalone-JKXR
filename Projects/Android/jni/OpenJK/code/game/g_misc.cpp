@@ -29,6 +29,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "g_items.h"
 #include "../cgame/cg_local.h"
 #include "b_local.h"
+#include <VrClientInfo.h>
+#include <VrLibreHaptics.h>
 
 extern gentity_t *G_FindDoorTrigger( gentity_t *door );
 extern void G_SetEnemy( gentity_t *self, gentity_t *enemy );
@@ -2075,6 +2077,7 @@ void shield_power_converter_use( gentity_t *self, gentity_t *other, gentity_t *a
 			activator->client->ps.stats[STAT_ARMOR] += add;
 
 			self->s.loopSound = G_SoundIndex( "sound/interface/shieldcon_run.wav" );
+			LH_JKXR_ProcessUiEvent( LH_JKXR_UI_SHIELD_STATION, LH_JKXR_HAND_DOMINANT, (vr != NULL) ? vr->right_handed : true );
 		}
 
 		if ( self->count <= 0 )
@@ -2419,6 +2422,7 @@ void ammo_power_converter_use( gentity_t *self, gentity_t *other, gentity_t *act
 			// at least one of the ammo types could stand to take on a bit more ammo
 			self->setTime = level.time + 100;
 			self->s.loopSound = G_SoundIndex( "sound/interface/ammocon_run.wav" );
+			LH_JKXR_ProcessUiEvent( LH_JKXR_UI_AMMO_STATION, LH_JKXR_HAND_DOMINANT, (vr != NULL) ? vr->right_handed : true );
 
 			// dole out ammo in little packets
 			if ( self->count > MAX_AMMO_GIVE )

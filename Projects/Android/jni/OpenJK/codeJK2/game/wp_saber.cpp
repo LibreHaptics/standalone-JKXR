@@ -31,6 +31,32 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "../../code/qcommon/tri_coll_test.h"
 #include "../cgame/FxScheduler.h"
 #include <VrClientInfo.h>
+#include <VrLibreHaptics.h>
+
+static bool LH_JKXR_IsDroidVictim( const gentity_t *victim ) {
+	if ( !victim || !victim->client ) {
+		return true;
+	}
+	switch ( victim->client->NPC_class ) {
+		case CLASS_ATST:
+		case CLASS_GONK:
+		case CLASS_INTERROGATOR:
+		case CLASS_MARK1:
+		case CLASS_MARK2:
+		case CLASS_GALAKMECH:
+		case CLASS_MOUSE:
+		case CLASS_PROBE:
+		case CLASS_PROTOCOL:
+		case CLASS_R2D2:
+		case CLASS_R5D2:
+		case CLASS_REMOTE:
+		case CLASS_SEEKER:
+		case CLASS_SENTRY:
+			return true;
+		default:
+			return false;
+	}
+}
 
 #define MAX_SABER_VICTIMS 16
 static int		victimEntityNum[MAX_SABER_VICTIMS];
@@ -927,6 +953,10 @@ qboolean WP_SaberApplyDamage( gentity_t *ent, float baseDamage, int baseDFlags, 
 							}
 						}
 						G_Damage( victim, ent, ent, dmgDir[i], dmgSpot[i], ceil(totalDmg[i]), dFlags, MOD_SABER, hitDismemberLoc[i] );
+						if ( ent->s.number == 0 && !ent->client->ps.saberInFlight && totalDmg[i] > 0.0f ) {
+							LH_JKXR_SaberEvent hitEv = LH_JKXR_IsDroidVictim( victim ) ? LH_JKXR_SABER_HIT_DROID : LH_JKXR_SABER_HIT_FLESH;
+							LH_JKXR_ProcessSaberEvent( hitEv, LH_JKXR_HAND_DOMINANT, (vr != NULL) ? vr->right_handed : true, 1.0f );
+						}
 #ifndef FINAL_BUILD
 						if ( d_saberCombat->integer )
 						{
@@ -4266,6 +4296,9 @@ void WP_SaberCatch( gentity_t *self, gentity_t *saber, qboolean switchToSaber )
 
 		//play catch sound
 		G_Sound( saber, G_SoundIndex( "sound/weapons/saber/saber_catch.wav" ) );
+		if ( self->s.number == 0 ) {
+			LH_JKXR_ProcessSaberEvent( LH_JKXR_SABER_CATCH, LH_JKXR_HAND_DOMINANT, (vr != NULL) ? vr->right_handed : true, 1.0f );
+		}
 		//FIXME: if an NPC, don't turn it back on if no enemy or enemy is dead...
 		//if it's not our current weapon, make it our current weapon
 		if ( self->client->ps.weapon == WP_SABER )
@@ -4401,6 +4434,7 @@ void WP_SaberThrow( gentity_t *self, usercmd_t *ucmd )
 				if ( self->client && !self->s.number )
 				{
 					self->client->sess.missionStats.saberThrownCnt++;
+					LH_JKXR_ProcessSaberEvent( LH_JKXR_SABER_THROW, LH_JKXR_HAND_DOMINANT, (vr != NULL) ? vr->right_handed : true, 1.0f );
 				}
 				//need to recalc this because we just moved it
 				VectorSubtract( self->client->renderInfo.handRPoint, saberent->currentOrigin, saberDiff );
@@ -7353,6 +7387,12 @@ void ForceShootLightning( gentity_t *self )
 	{
 		//Handle this here so it is refreshed on every frame, not just when the lightning gun is first fired
 		cgi_HapticEvent("RTCWQuest:fire_tesla", 0, (vr->right_handed ? 2 : 1), 100, 0, 0);
+		LH_JKXR_ProcessForcePower(
+			LH_JKXR_FORCE_LIGHTNING,
+			( vr != NULL ) ? vr->right_handed : true,
+			false,
+			1.0f
+		);
 	}
 
 
@@ -7795,6 +7835,10 @@ void WP_ForcePowerStart( gentity_t *self, forcePowers_t forcePower, int override
 	if ( !self->s.number )
 	{
 		self->client->sess.missionStats.forceUsed[(int)forcePower]++;
+		LH_JKXR_ForcePowerId lhFp = LH_JKXR_MapOpenJkForcePower( (int)forcePower );
+		if ( lhFp != LH_JKXR_FORCE_NONE ) {
+			LH_JKXR_ProcessForcePower( lhFp, (vr != NULL) ? vr->right_handed : true, false, 1.0f );
+		}
 	}
 }
 
@@ -8196,6 +8240,9 @@ static void WP_ForcePowerRun( gentity_t *self, forcePowers_t forcePower, usercmd
 				if ( self->client->ps.forcePowerLevel[FP_GRIP] > FORCE_LEVEL_1 )
 				{//holding it
 					NPC_SetAnim( self, SETANIM_TORSO, BOTH_FORCEGRIP_HOLD, SETANIM_FLAG_OVERRIDE|SETANIM_FLAG_HOLD );
+				}
+				if ( self->s.number == 0 ) {
+					LH_JKXR_ProcessForcePower( LH_JKXR_FORCE_GRIP, (vr != NULL) ? vr->right_handed : true, false, 1.0f );
 				}
 
 				bool isFirstPersonPlayer = (self->client->ps.clientNum == 0 && !cg.renderingThirdPerson);

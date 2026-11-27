@@ -31,6 +31,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 
 #include "cg_media.h"
+#include <VrLibreHaptics.h>
 
 /*
 ==============
@@ -207,6 +208,11 @@ void CG_DamageFeedback( int yawByte, int pitchByte, int damage ) {
 	cg.damageValue = kick;
 	cg.v_dmg_time = cg.time + DAMAGE_TIME;
 	cg.damageTime = cg.snap->serverTime;
+
+	{
+		float fbYaw = ( yawByte == 255 && pitchByte == 255 ) ? 0.0f : yaw;
+		LH_JKXR_ProcessFallbackDamage( fbYaw, damage );
+	}
 }
 
 

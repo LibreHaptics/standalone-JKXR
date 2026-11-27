@@ -28,6 +28,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 #include "cg_media.h"	//just for cgs....
 #include <VrClientInfo.h>
+#include <VrLibreHaptics.h>
 
 void CG_TargetCommand_f( void );
 extern qboolean	player_locked;
@@ -140,12 +141,14 @@ void CG_ToggleBinoculars( void )
 		}
 
 		cgi_S_StartSound( NULL, cg.snap->ps.clientNum, CHAN_AUTO, cgs.media.zoomStart );
+		LH_JKXR_ProcessUiEvent( LH_JKXR_UI_SCOPE_ZOOM, LH_JKXR_HAND_DOMINANT, (vr != NULL) ? vr->right_handed : true );
 	}
 	else
 	{
 		cg.zoomMode = 0;
 		cg.zoomTime = cg.time;
 		cgi_S_StartSound( NULL, cg.snap->ps.clientNum, CHAN_AUTO, cgs.media.zoomEnd );
+		LH_JKXR_ProcessUiEvent( LH_JKXR_UI_SCOPE_ZOOM, LH_JKXR_HAND_DOMINANT, (vr != NULL) ? vr->right_handed : true );
 
 		if( cg.weaponSelect == WP_NONE && cg.snap->ps.stats[STAT_WEAPONS] & ( 1 << WP_SABER ) )
 		{
@@ -188,12 +191,14 @@ void CG_ToggleLAGoggles( void )
 		}
 
 		cgi_S_StartSound( NULL, cg.snap->ps.clientNum, CHAN_AUTO, cgs.media.zoomStart );
+		LH_JKXR_ProcessUiEvent( LH_JKXR_UI_FLASHLIGHT, LH_JKXR_HAND_DOMINANT, (vr != NULL) ? vr->right_handed : true );
 	}
 	else
 	{
 		cg.zoomMode = 0;
 		cg.zoomTime = cg.time;
 		cgi_S_StartSound( NULL, cg.snap->ps.clientNum, CHAN_AUTO, cgs.media.zoomEnd );
+		LH_JKXR_ProcessUiEvent( LH_JKXR_UI_FLASHLIGHT, LH_JKXR_HAND_DOMINANT, (vr != NULL) ? vr->right_handed : true );
 	}
 }
 
@@ -224,6 +229,29 @@ void CG_ToggleSaber_f( void );
 void CG_ExitScope_f( void );
 void CG_EnterScope_f( void );
 
+static void CG_LH_Status_f( void ) {
+	CG_UpdateCvars();
+	int hp = cg.snap ? cg.snap->ps.stats[STAT_HEALTH] : 0;
+	int sh = cg.snap ? cg.snap->ps.stats[STAT_ARMOR] : 0;
+	int fp = cg.snap ? cg.snap->ps.forcePower : 0;
+	LH_JKXR_PrintStatus(
+		(vr != NULL) ? vr->right_handed : true,
+		(vr != NULL) ? vr->dualsabers : false,
+		(vr != NULL) ? vr->weapon_stabilised : false,
+		hp, sh, fp
+	);
+}
+
+static void CG_LH_Test_f( void ) {
+	CG_UpdateCvars();
+	const char *arg = ( cgi_Argc() > 1 ) ? CG_Argv( 1 ) : "";
+	LH_JKXR_TriggerTestEffect(
+		arg,
+		(vr != NULL) ? vr->right_handed : true,
+		(vr != NULL) ? vr->weapon_stabilised : false
+	);
+}
+
 /* This array MUST be sorted correctly by alphabetical name field */
 static consoleCommand_t	commands[] = {
 	{ "cam_disable",		CMD_CGCam_Disable },	//gets out of camera mode for debuggin
@@ -239,6 +267,8 @@ static consoleCommand_t	commands[] = {
 	{ "invnext",			CG_NextInventory_f },
 	{ "invprev",			CG_PrevInventory_f },
 	{ "la_zoom",			CG_ToggleLAGoggles },
+	{ "lh_status",			CG_LH_Status_f },
+	{ "lh_test",			CG_LH_Test_f },
 	{ "loadhud",			CG_LoadHud_f },
 	{ "lock_disable",		Lock_Disable },	//player can move now
 	{ "nextframe",			CG_TestModelNextFrame_f },

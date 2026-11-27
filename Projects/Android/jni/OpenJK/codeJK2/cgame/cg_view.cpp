@@ -32,6 +32,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "../game/g_functions.h"
 #include "bg_local.h"
 #include <VrClientInfo.h>
+#include <VrLibreHaptics.h>
 
 #define MASK_CAMERACLIP (MASK_SOLID)
 #define CAMERA_SIZE	4
@@ -2007,6 +2008,31 @@ wasForceSpeed=isForceSpeed;
 	{//actual view org and server's view org don't match and aren't same PVS, rebuild the areamask
 		//Com_Printf( S_COLOR_RED"%s != %s\n", vtos(cg.refdef.vieworg), vtos(cg.snap->ps.serverViewOrg) );
 		cgi_CM_SnapPVS( cg.refdef.vieworg, cg.snap->areamask );
+	}
+
+	if ( stereoView != STEREO_RIGHT )
+	{
+		const playerState_t &lhPs = cg.predicted_player_state;
+		const bool lhInGame = ( !cg.hyperspace && !(vr && vr->using_screen_layer) );
+		const bool lhIsDead = ( lhPs.stats[STAT_HEALTH] <= 0 );
+		const bool lhHoldingSaber = ( lhPs.weapon == WP_SABER );
+		const bool lhSaber0On = lhPs.saberActive ? true : false;
+		LH_JKXR_ProcessFrameState(
+			0,
+			lhInGame,
+			lhIsDead,
+			in_camera,
+			lhPs.stats[STAT_HEALTH],
+			lhPs.stats[STAT_ARMOR],
+			lhPs.forcePower,
+			( vr != NULL ) ? vr->right_handed : true,
+			false,
+			( vr != NULL ) ? vr->weapon_stabilised : false,
+			lhHoldingSaber,
+			lhSaber0On,
+			false,
+			lhPs.saberInFlight ? true : false
+		);
 	}
 
 	if (cg.predicted_player_state.stats[STAT_HEALTH] > 0 &&

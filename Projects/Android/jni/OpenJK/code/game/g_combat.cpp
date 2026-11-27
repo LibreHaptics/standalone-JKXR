@@ -33,6 +33,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "g_vehicles.h"
 #include "Q3_Interface.h"
 #include "g_navigator.h"
+#include <VrClientInfo.h>
+#include <VrLibreHaptics.h>
 
 extern cvar_t	*g_TeamBeefDirectorsCut;
 
@@ -3656,6 +3658,10 @@ void player_die( gentity_t *self, gentity_t *inflictor, gentity_t *attacker, int
 		return;
 	}
 
+	if ( self->s.number == 0 && self->client && self->client->ps.pm_type != PM_DEAD ) {
+		LH_JKXR_ProcessDeath();
+	}
+
 	// If the entity is in a vehicle.
 	if ( self->client && self->client->NPC_class != CLASS_VEHICLE && self->s.m_iVehicleNum != 0 )
 	{
@@ -5967,6 +5973,9 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker, const
 				{
 					//make protect sound
 					G_SoundOnEnt( targ, CHAN_ITEM, "sound/weapons/force/protecthit.wav" );
+					if ( targ->s.number == 0 ) {
+						LH_JKXR_ProcessForcePower( LH_JKXR_FORCE_PROTECT_HIT, (vr != NULL) ? vr->right_handed : true, false, 1.0f );
+					}
 				}
 			}
 		}
@@ -6446,6 +6455,30 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker, const
 			VectorCopy ( targ->currentOrigin, client->damage_from );
 			client->damage_fromWorld = true;
 		}
+
+		if ( targ->s.number == 0 && targ->health > 0 && ( take > 0 || asave > 0 ) ) {
+			bool friendlyAccident = ( attacker && attacker->client && attacker != targ &&
+			                          attacker->enemy != targ && OnSameTeam( targ, attacker ) );
+			if ( !friendlyAccident ) {
+				float playerYaw = ( vr != NULL ) ? vr->clientviewangles[YAW] : client->ps.viewangles[YAW];
+				const float *atkOrg = ( attacker && attacker != targ && attacker != &g_entities[ENTITYNUM_WORLD] )
+				                      ? attacker->currentOrigin : NULL;
+				LH_JKXR_ProcessDamage(
+					targ->currentOrigin,
+					playerYaw,
+					client->ps.viewheight,
+					dir ? newDir : NULL,
+					point,
+					atkOrg,
+					take,
+					asave,
+					client->ps.stats[STAT_ARMOR],
+					dflags,
+					mod,
+					hitLoc
+				);
+			}
+		}
 	}
 
 	// do the damage
@@ -6873,6 +6906,7 @@ void G_RadiusDamage ( const vec3_t origin, gentity_t *attacker, float damage, fl
 	vec3_t		dir;
 	int			i, e;
 	int			dFlags = DAMAGE_RADIUS;
+	bool		lhPlayerDamaged = false;
 
 	if ( radius < 1 ) {
 		radius = 1;
@@ -6990,7 +7024,16 @@ void G_RadiusDamage ( const vec3_t origin, gentity_t *attacker, float damage, fl
 				ent->splashRadius = radius;// * ( 1.0 - dist / radius );
 			}
 
+			if ( ent->s.number == 0 && (int)points > 0 ) {
+				lhPlayerDamaged = true;
+			}
 			G_Damage (ent, NULL, attacker, dir, origin, (int)points, dFlags, mod);
 		}
+	}
+
+	if ( !lhPlayerDamaged && damage > 0.0f && mod != MOD_GAS &&
+	     g_entities[0].inuse && g_entities[0].client && g_entities[0].health > 0 ) {
+		float playerYaw = ( vr != NULL ) ? vr->clientviewangles[YAW] : g_entities[0].client->ps.viewangles[YAW];
+		LH_JKXR_ProcessExplosion( origin, radius, damage, g_entities[0].currentOrigin, g_entities[0].client->ps.viewheight, playerYaw );
 	}
 }

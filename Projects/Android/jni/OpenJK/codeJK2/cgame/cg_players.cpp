@@ -33,6 +33,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "bg_local.h"
 #include <VrClientInfo.h>
 #include <VrTBDC.h>
+#include <VrLibreHaptics.h>
 
 #define	LOOK_SWING_SCALE	0.5
 
@@ -4594,6 +4595,14 @@ Ghoul2 Insert End
 						{
 							int position = (vr->right_handed ? 2 : 1);
 							cgi_HapticEvent("chainsaw_fire", position, 0, 25, 0, 0);
+							if ( cg.stereoView != STEREO_RIGHT ) {
+								LH_JKXR_ProcessSaberEvent(
+									LH_JKXR_SABER_SCRAPE_WALL,
+									LH_JKXR_HAND_DOMINANT,
+									( vr != NULL ) ? vr->right_handed : true,
+									1.0f
+								);
+							}
 						}
 					}
 
@@ -4622,6 +4631,14 @@ Ghoul2 Insert End
 						{
 							int position = (vr->right_handed ? 2 : 1);
 							cgi_HapticEvent("chainsaw_fire", position, 0, 25, 0, 0);
+							if ( cg.stereoView != STEREO_RIGHT ) {
+								LH_JKXR_ProcessSaberEvent(
+									LH_JKXR_SABER_SCRAPE_WALL,
+									LH_JKXR_HAND_DOMINANT,
+									( vr != NULL ) ? vr->right_handed : true,
+									1.0f
+								);
+							}
 						}
 					}
 
@@ -4806,12 +4823,18 @@ Ghoul2 Insert End
 		vr->saberBlockDebounce = cg.time + TBDC_SABER_BOUNCETIME;
 		vr->saberBounceMove = cent->gent->client->ps.saberBounceMove;
 		cgi_HapticEvent("shotgun_fire", 0, 0, 100, 0, 0);
+		if ( cg.stereoView != STEREO_RIGHT ) {
+			LH_JKXR_ProcessSaberEvent( LH_JKXR_SABER_CLASH, LH_JKXR_HAND_DOMINANT, (vr != NULL) ? vr->right_handed : true, 1.0f );
+		}
 	}
 
 	if (CG_getPlayer1stPersonSaber(cent) &&
 			cent->gent->client->ps.saberLockEnemy != ENTITYNUM_NONE)
 	{
 		cgi_HapticEvent("shotgun_fire", 0, 0, 100, 0, 0);
+		if ( cg.stereoView != STEREO_RIGHT ) {
+			LH_JKXR_ProcessSaberEvent( LH_JKXR_SABER_LOCK, LH_JKXR_HAND_BOTH, (vr != NULL) ? vr->right_handed : true, 1.0f );
+		}
 
 		refEntity_t hiltEnt;
 		memset( &hiltEnt, 0, sizeof(refEntity_t) );

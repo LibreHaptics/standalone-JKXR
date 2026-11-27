@@ -28,6 +28,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 #include "../game/g_roff.h"
 #include <VrClientInfo.h>
+#include <VrLibreHaptics.h>
 
 bool		in_camera = false;
 bool		in_misccamera = false; // if we are viewing a misc_camera
@@ -1423,6 +1424,10 @@ void CGCam_Shake( float intensity, int duration )
 	client_camera.shake_intensity = intensity;
 	client_camera.shake_duration = duration;
 	client_camera.shake_start = cg.time;
+
+	if ( !in_camera && duration > 0 ) {
+		LH_JKXR_ProcessScreenShake( intensity, (float)duration );
+	}
 }
 
 /*

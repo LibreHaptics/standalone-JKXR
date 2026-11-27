@@ -34,6 +34,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "bg_local.h"
 #include <VrClientInfo.h>
 #include <VrTBDC.h>
+#include <VrLibreHaptics.h>
 
 #define	LOOK_SWING_SCALE	0.5f
 #define	CG_SWINGSPEED		0.3f
@@ -3799,6 +3800,9 @@ static void _PlayerFootStep( const vec3_t origin,
 extern vmCvar_t	cg_footsteps;
 static void CG_PlayerFootsteps( centity_t *const cent, footstepType_t footStepType )
 {
+	if ( cent && cent->gent && cent->gent->s.number == 0 && cg.stereoView != STEREO_RIGHT ) {
+		LH_JKXR_ProcessFootstep( 0.85f );
+	}
 	if ( cg_footsteps.integer == 0 )
 	{
 		return;
@@ -6516,6 +6520,14 @@ Ghoul2 Insert End
 									((saberNum == 0) ? 2 : 1) :
 									((saberNum == 0) ? 1 : 2));
 								cgi_HapticEvent("chainsaw_fire", position, 0, 25, 0, 0);
+								if ( cg.stereoView != STEREO_RIGHT ) {
+									LH_JKXR_ProcessSaberEvent(
+										LH_JKXR_SABER_SCRAPE_WALL,
+										( saberNum == 1 ) ? LH_JKXR_HAND_OFFHAND : LH_JKXR_HAND_DOMINANT,
+										( vr != NULL ) ? vr->right_handed : true,
+										1.0f
+									);
+								}
 							}
 						}
 
@@ -6552,6 +6564,14 @@ Ghoul2 Insert End
 									((saberNum == 0) ? 2 : 1) :
 									((saberNum == 0) ? 1 : 2));
 								cgi_HapticEvent("chainsaw_fire", position, 0, 25, 0, 0);
+								if ( cg.stereoView != STEREO_RIGHT ) {
+									LH_JKXR_ProcessSaberEvent(
+										LH_JKXR_SABER_SCRAPE_WALL,
+										( saberNum == 1 ) ? LH_JKXR_HAND_OFFHAND : LH_JKXR_HAND_DOMINANT,
+										( vr != NULL ) ? vr->right_handed : true,
+										1.0f
+									);
+								}
 							}
 						}
 
@@ -6834,6 +6854,13 @@ Ghoul2 Insert End
 		vr->saberBlockDebounce = cg.time + TBDC_SABER_BOUNCETIME;
 		vr->saberBounceMove = cent->gent->client->ps.saberBounceMove;
 		cgi_HapticEvent("shotgun_fire", 0, vr->right_handed ? (2 - saberNum) : (1 + saberNum), 100, 0, 0);
+		if ( cg.stereoView != STEREO_RIGHT ) {
+			LH_JKXR_HandSel clashHand = ( saberNum == 1 ) ? LH_JKXR_HAND_OFFHAND : LH_JKXR_HAND_DOMINANT;
+			if ( cent->gent->client->ps.saber[0].numBlades > 1 ) {
+				clashHand = LH_JKXR_HAND_BOTH;
+			}
+			LH_JKXR_ProcessSaberEvent( LH_JKXR_SABER_CLASH, clashHand, (vr != NULL) ? vr->right_handed : true, 1.0f );
+		}
 	}
 
 	//Draw the saber hilts in the appropriate locked location
@@ -6842,6 +6869,9 @@ Ghoul2 Insert End
 		bladeNum == 0) // Only need to do this for the first blade
 	{
 		cgi_HapticEvent("shotgun_fire", 0, vr->right_handed ? (2 - saberNum) : (1 + saberNum), 100, 0, 0);
+		if ( cg.stereoView != STEREO_RIGHT && saberNum == 0 ) {
+			LH_JKXR_ProcessSaberEvent( LH_JKXR_SABER_LOCK, LH_JKXR_HAND_BOTH, (vr != NULL) ? vr->right_handed : true, 1.0f );
+		}
 
 		refEntity_t hiltEnt;
 		memset( &hiltEnt, 0, sizeof(refEntity_t) );

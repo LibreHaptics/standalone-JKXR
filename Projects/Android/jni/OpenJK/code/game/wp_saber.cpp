@@ -30,6 +30,35 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "../qcommon/tri_coll_test.h"
 #include "../cgame/cg_local.h"
 #include <VrClientInfo.h>
+#include <VrLibreHaptics.h>
+
+static bool LH_JKXR_IsDroidVictim( const gentity_t *victim ) {
+	if ( !victim || !victim->client ) {
+		return true;
+	}
+	switch ( victim->client->NPC_class ) {
+		case CLASS_ATST:
+		case CLASS_GONK:
+		case CLASS_INTERROGATOR:
+		case CLASS_MARK1:
+		case CLASS_MARK2:
+		case CLASS_GALAKMECH:
+		case CLASS_MOUSE:
+		case CLASS_PROBE:
+		case CLASS_PROTOCOL:
+		case CLASS_R2D2:
+		case CLASS_R5D2:
+		case CLASS_REMOTE:
+		case CLASS_SEEKER:
+		case CLASS_SENTRY:
+		case CLASS_SABER_DROID:
+		case CLASS_ASSASSIN_DROID:
+		case CLASS_VEHICLE:
+			return true;
+		default:
+			return false;
+	}
+}
 
 #define JK2_RAGDOLL_GRIPNOHEALTH
 
@@ -1654,6 +1683,11 @@ qboolean WP_SaberApplyDamage( gentity_t *ent, float baseDamage, int baseDFlags,
 							damage = ceil(totalDmg[i]);
 						}
 						G_Damage( victim, inflictor, ent, dmgDir[i], dmgSpot[i], damage, dFlags, MOD_SABER, hitDismemberLoc[i] );
+						if ( ent->s.number == 0 && !thrownSaber && damage > 0 ) {
+							LH_JKXR_HandSel hitHand = ( saberNum == 1 ) ? LH_JKXR_HAND_OFFHAND : LH_JKXR_HAND_DOMINANT;
+							LH_JKXR_SaberEvent hitEv = LH_JKXR_IsDroidVictim( victim ) ? LH_JKXR_SABER_HIT_DROID : LH_JKXR_SABER_HIT_FLESH;
+							LH_JKXR_ProcessSaberEvent( hitEv, hitHand, (vr != NULL) ? vr->right_handed : true, 1.0f );
+						}
 						if ( damage > 0 && cg.time )
 						{
 							float sizeTimeScale = 1.0f;
@@ -6990,6 +7024,9 @@ void WP_SaberCatch( gentity_t *self, gentity_t *saber, qboolean switchToSaber )
 
 		//play catch sound
 		G_Sound( saber, G_SoundIndex( "sound/weapons/saber/saber_catch.wav" ) );
+		if ( self->s.number == 0 ) {
+			LH_JKXR_ProcessSaberEvent( LH_JKXR_SABER_CATCH, LH_JKXR_HAND_DOMINANT, (vr != NULL) ? vr->right_handed : true, 1.0f );
+		}
 		//FIXME: if an NPC, don't turn it back on if no enemy or enemy is dead...
 		//if it's not our current weapon, make it our current weapon
 		if ( self->client->ps.weapon == WP_SABER )
@@ -7166,6 +7203,7 @@ void WP_SaberThrow( gentity_t *self, usercmd_t *ucmd )
 				if ( self->client && !self->s.number )
 				{
 					self->client->sess.missionStats.saberThrownCnt++;
+					LH_JKXR_ProcessSaberEvent( LH_JKXR_SABER_THROW, LH_JKXR_HAND_DOMINANT, (vr != NULL) ? vr->right_handed : true, 1.0f );
 				}
 				//need to recalc this because we just moved it
 				VectorSubtract( self->client->renderInfo.handRPoint, saberent->currentOrigin, saberDiff );
@@ -11396,6 +11434,12 @@ void ForceShootLightning( gentity_t *self )
 	{
 		//Handle this here so it is refreshed on every frame, not just when the lightning gun is first fired
 		cgi_HapticEvent("RTCWQuest:fire_tesla", 0, (vr->right_handed ? 2 : 1), 100, 0, 0);
+		LH_JKXR_ProcessForcePower(
+			LH_JKXR_FORCE_LIGHTNING,
+			( vr != NULL ) ? vr->right_handed : true,
+			ForceLightningCheck2Handed( self ) ? true : false,
+			1.0f
+		);
 	}
 
 	//FIXME: if lightning hits water, do water-only-flagged radius damage from that point
@@ -12076,6 +12120,9 @@ void ForceShootDrain( gentity_t *self )
 
 	if ( self->client->ps.forcePowerDebounce[FP_DRAIN] <= level.time )
 	{
+		if ( self->s.number == 0 ) {
+			LH_JKXR_ProcessForcePower( LH_JKXR_FORCE_DRAIN, (vr != NULL) ? vr->right_handed : true, false, 1.0f );
+		}
 		if ( self->client->ps.forcePowerLevel[FP_DRAIN] > FORCE_LEVEL_2 )
 		{//arc
 			vec3_t	center, mins, maxs, dir, ent_org, size, v;
@@ -12872,6 +12919,9 @@ int WP_AbsorbConversion(gentity_t *attacked, int atdAbsLevel, gentity_t *attacke
 	}
 
 	G_SoundOnEnt( attacked, CHAN_ITEM, "sound/weapons/force/absorbhit.wav" );
+	if ( attacked && attacked->s.number == 0 ) {
+		LH_JKXR_ProcessForcePower( LH_JKXR_FORCE_ABSORB_HIT, (vr != NULL) ? vr->right_handed : true, false, 1.0f );
+	}
 
 	return getLevel;
 }
@@ -13060,6 +13110,11 @@ void WP_ForcePowerStart( gentity_t *self, forcePowers_t forcePower, int override
 	if ( !self->s.number )
 	{
 		self->client->sess.missionStats.forceUsed[(int)forcePower]++;
+		LH_JKXR_ForcePowerId lhFp = LH_JKXR_MapOpenJkForcePower( (int)forcePower );
+		if ( lhFp != LH_JKXR_FORCE_NONE ) {
+			bool lhTwoHand = ( lhFp == LH_JKXR_FORCE_LIGHTNING && ForceLightningCheck2Handed( self ) );
+			LH_JKXR_ProcessForcePower( lhFp, (vr != NULL) ? vr->right_handed : true, lhTwoHand, 1.0f );
+		}
 	}
 }
 
@@ -13858,6 +13913,9 @@ static void WP_ForcePowerRun( gentity_t *self, forcePowers_t forcePower, usercmd
 
 						self->client->ps.torsoAnimTimer = 100;
 					}
+				}
+				if ( self->s.number == 0 ) {
+					LH_JKXR_ProcessForcePower( LH_JKXR_FORCE_GRIP, (vr != NULL) ? vr->right_handed : true, false, 1.0f );
 				}
 
 				bool isFirstPersonPlayer = (self->client->ps.clientNum == 0 && !cg.renderingThirdPerson);

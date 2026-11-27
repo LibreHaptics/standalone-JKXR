@@ -31,6 +31,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "../game/anims.h"
 #include <bg_local.h>
 #include <VrClientInfo.h>
+#include <VrLibreHaptics.h>
 
 extern void CG_LightningBolt( centity_t *cent, vec3_t origin );
 
@@ -1462,6 +1463,9 @@ void CG_AddViewWeapon( playerState_t *ps )
 
         int position = vr->weapon_stabilised ? 4 : (vr->right_handed ? 2 : 1);
         cgi_HapticEvent("RTCWQuest:fire_tesla", position, 0, 60 * val, 0, 0);
+        if ( cg.stereoView != STEREO_RIGHT ) {
+            LH_JKXR_ProcessWeaponCharge( (vr != NULL) ? vr->right_handed : true, val );
+        }
 
 		val += Q_flrand(0.0f, 1.0f) * 0.5f;
 
@@ -3527,6 +3531,20 @@ void CG_FireWeapon( centity_t *cent, qboolean alt_fire )
                     }
 
 					cgi_HapticEvent( "chainsaw_fire", position, 0, 40, 0, 0);
+					if ( ent->weapon == WP_SABER && cg.stereoView != STEREO_RIGHT ) {
+						const bool rh = ( vr != NULL ) ? vr->right_handed : true;
+						LH_JKXR_HandSel swingHand = LH_JKXR_HAND_DOMINANT;
+						if ( cent->gent->client->ps.dualSabers ) {
+							if ( vr->primaryVelocityTriggeredAttack && vr->secondaryVelocityTriggeredAttack ) {
+								swingHand = LH_JKXR_HAND_BOTH;
+							} else if ( vr->secondaryVelocityTriggeredAttack && !vr->primaryVelocityTriggeredAttack ) {
+								swingHand = LH_JKXR_HAND_OFFHAND;
+							}
+						} else if ( cent->gent->client->ps.saber[0].numBlades > 1 ) {
+							swingHand = LH_JKXR_HAND_BOTH;
+						}
+						LH_JKXR_ProcessSaberEvent( LH_JKXR_SABER_SWING, swingHand, rh, 1.0f );
+					}
                     break;
                 case WP_BRYAR_PISTOL:
                 case WP_BOWCASTER:

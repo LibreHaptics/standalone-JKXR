@@ -25,6 +25,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "g_functions.h"
 #include "wp_saber.h"
 #include "w_local.h"
+#include <VrClientInfo.h>
+#include <VrLibreHaptics.h>
 
 void WP_Melee( gentity_t *ent, qboolean alt_fire )
 //---------------------------------------------------------
@@ -48,6 +50,12 @@ void WP_Melee( gentity_t *ent, qboolean alt_fire )
 		{
 			G_PlayEffect( G_EffectIndex( "melee/punch_impact" ), tr.endpos, forwardVec );
 		}
+		if ( ent->s.number == 0 ) {
+			const bool rh = ( vr != NULL ) ? vr->right_handed : true;
+			const LH_JKXR_HandSel hand = ( vr != NULL && vr->secondaryVelocityTriggeredAttack && !vr->primaryVelocityTriggeredAttack )
+			                             ? LH_JKXR_HAND_OFFHAND : LH_JKXR_HAND_DOMINANT;
+			LH_JKXR_ProcessMelee( hand, rh, ( tr.entityNum == ENTITYNUM_WORLD ) );
+		}
 		return;
 	}
 
@@ -67,6 +75,12 @@ void WP_Melee( gentity_t *ent, qboolean alt_fire )
 
 	if ( tr_ent && tr_ent->takedamage )
 	{
+		if ( ent->s.number == 0 ) {
+			const bool rh = ( vr != NULL ) ? vr->right_handed : true;
+			const LH_JKXR_HandSel hand = ( vr != NULL && vr->secondaryVelocityTriggeredAttack && !vr->primaryVelocityTriggeredAttack )
+			                             ? LH_JKXR_HAND_OFFHAND : LH_JKXR_HAND_DOMINANT;
+			LH_JKXR_ProcessMelee( hand, rh, true );
+		}
 		int dflags = (ent->s.number || alt_fire) ? DAMAGE_NO_KNOCKBACK : DAMAGE_DEATH_KNOCKBACK;
 		G_PlayEffect( G_EffectIndex( "melee/punch_impact" ), tr.endpos, forwardVec );
 		//G_Sound( tr_ent, G_SoundIndex( va("sound/weapons/melee/punch%d", Q_irand(1, 4)) ) );

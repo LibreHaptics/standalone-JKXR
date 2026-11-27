@@ -27,6 +27,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "wp_saber.h"
 #include "w_local.h"
 #include "g_functions.h"
+#include <VrClientInfo.h>
+#include <VrLibreHaptics.h>
 
 //	Temp melee attack damage routine
 //---------------------------------------------------------
@@ -48,6 +50,12 @@ void WP_Melee( gentity_t *ent, qboolean alt_fire )
 
 	if ( tr.entityNum >= ENTITYNUM_WORLD )
 	{
+		if ( ent->s.number == 0 ) {
+			const bool rh = ( vr != NULL ) ? vr->right_handed : true;
+			const LH_JKXR_HandSel hand = ( vr != NULL && vr->secondaryVelocityTriggeredAttack && !vr->primaryVelocityTriggeredAttack )
+			                             ? LH_JKXR_HAND_OFFHAND : LH_JKXR_HAND_DOMINANT;
+			LH_JKXR_ProcessMelee( hand, rh, ( tr.entityNum == ENTITYNUM_WORLD ) );
+		}
 		return;
 	}
 
@@ -67,6 +75,12 @@ void WP_Melee( gentity_t *ent, qboolean alt_fire )
 
 	if ( tr_ent && tr_ent->takedamage )
 	{
+		if ( ent->s.number == 0 ) {
+			const bool rh = ( vr != NULL ) ? vr->right_handed : true;
+			const LH_JKXR_HandSel hand = ( vr != NULL && vr->secondaryVelocityTriggeredAttack && !vr->primaryVelocityTriggeredAttack )
+			                             ? LH_JKXR_HAND_OFFHAND : LH_JKXR_HAND_DOMINANT;
+			LH_JKXR_ProcessMelee( hand, rh, true );
+		}
 		G_Sound( tr_ent, G_SoundIndex( va("sound/weapons/melee/punch%d", Q_irand(1, 4)) ) );
 		G_Damage( tr_ent, ent, ent, wpFwd, tr.endpos, damage, DAMAGE_DEATH_KNOCKBACK, MOD_MELEE );
 	}

@@ -30,6 +30,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "../../code/qcommon/sstring.h"
 #include "../code/qcommon/ojk_saved_game_helper.h"
 #include <VrClientInfo.h>
+#include <VrLibreHaptics.h>
 
 //NOTENOTE: Be sure to change the mirrored code in g_shared.h
 typedef std::map< sstring_t, unsigned char, std::less<sstring_t> >	namePrecache_m;
@@ -369,6 +370,16 @@ vmCvar_t	cg_smoothPlayerPos;
 vmCvar_t	cg_smoothPlayerPlat;
 vmCvar_t	cg_smoothPlayerPlatAccel;
 
+vmCvar_t	lh_enable;
+vmCvar_t	lh_host;
+vmCvar_t	lh_port;
+vmCvar_t	lh_intensity;
+vmCvar_t	lh_heartbeat;
+vmCvar_t	lh_force_fx;
+vmCvar_t	lh_saber_fx;
+vmCvar_t	lh_footsteps;
+vmCvar_t	lh_debug;
+
 typedef struct {
 	vmCvar_t	*vmCvar;
 	const char	*cvarName;
@@ -515,6 +526,16 @@ Ghoul2 Insert End
 	{ &cg_smoothPlayerPos, "cg_smoothPlayerPos", "0.5", 0},
 	{ &cg_smoothPlayerPlat, "cg_smoothPlayerPlat", "0.75", 0},
 	{ &cg_smoothPlayerPlatAccel, "cg_smoothPlayerPlatAccel", "3.25", 0},
+
+	{ &lh_enable, "lh_enable", "1", CVAR_ARCHIVE },
+	{ &lh_host, "lh_host", "127.0.0.1", CVAR_ARCHIVE },
+	{ &lh_port, "lh_port", "19800", CVAR_ARCHIVE },
+	{ &lh_intensity, "lh_intensity", "1.0", CVAR_ARCHIVE },
+	{ &lh_heartbeat, "lh_heartbeat", "1", CVAR_ARCHIVE },
+	{ &lh_force_fx, "lh_force_fx", "1", CVAR_ARCHIVE },
+	{ &lh_saber_fx, "lh_saber_fx", "1", CVAR_ARCHIVE },
+	{ &lh_footsteps, "lh_footsteps", "0", CVAR_ARCHIVE },
+	{ &lh_debug, "lh_debug", "0", CVAR_ARCHIVE },
 };
 
 static const size_t cvarTableSize = ARRAY_LEN( cvarTable );
@@ -538,6 +559,26 @@ void CG_RegisterCvars( void ) {
 CG_UpdateCvars
 =================
 */
+static void CG_LH_Printf( const char *msg ) {
+	if ( msg ) {
+		CG_Printf( "%s", msg );
+	}
+}
+
+void CG_SyncLibreHapticsConfig( void ) {
+	LH_JKXR_Config cfg;
+	cfg.enable    = ( lh_enable.integer != 0 );
+	cfg.host      = lh_host.string;
+	cfg.port      = lh_port.integer;
+	cfg.intensity = lh_intensity.value;
+	cfg.heartbeat = ( lh_heartbeat.integer != 0 );
+	cfg.force_fx  = ( lh_force_fx.integer != 0 );
+	cfg.saber_fx  = ( lh_saber_fx.integer != 0 );
+	cfg.footsteps = ( lh_footsteps.integer != 0 );
+	cfg.debug     = ( lh_debug.integer != 0 );
+	LH_JKXR_SyncConfig( &cfg );
+}
+
 void CG_UpdateCvars( void ) {
 	size_t		i;
 	cvarTable_t	*cv;
@@ -547,6 +588,8 @@ void CG_UpdateCvars( void ) {
 			cgi_Cvar_Update( cv->vmCvar );
 		}
 	}
+
+	CG_SyncLibreHapticsConfig();
 }
 
 int CG_CrosshairPlayer( void )
@@ -1843,6 +1886,11 @@ Ghoul2 Insert End
 
 	CG_RegisterCvars();
 
+	LH_JKXR_SetPrintfCallback( CG_LH_Printf );
+	LH_JKXR_Init();
+	LH_JKXR_ResetState();
+	CG_SyncLibreHapticsConfig();
+
 //moved from CG_GameStateReceived because it's loaded sooner now
 	CG_InitLocalEntities();
 
@@ -1922,6 +1970,7 @@ Called before every level change or subsystem restart
 */
 void CG_Shutdown( void )
 {
+	LH_JKXR_Shutdown();
 	in_camera = false;
 	FX_Free();
 }
