@@ -94,6 +94,24 @@ static bool packet_sanity_ok(const LH_EventPacket &p) {
     if (!has_exclusive_ems_flag(p.flags)) return false;
     if (!std::isfinite(p.entry_pos[0]) || !std::isfinite(p.entry_pos[1]) || !std::isfinite(p.entry_pos[2])) return false;
     if (!std::isfinite(p.spread_radius) || p.spread_radius < 0.01f || p.spread_radius > 2.50f) return false;
+    if ((p.flags & LH_FLAG_PENETRATION) != 0u) {
+        const float ex = p.payload.trajectory.exit_dir[0];
+        const float ey = p.payload.trajectory.exit_dir[1];
+        const float ez = p.payload.trajectory.exit_dir[2];
+        if (!std::isfinite(ex) || !std::isfinite(ey) || !std::isfinite(ez)) return false;
+        const float elen = sqrtf(ex * ex + ey * ey + ez * ez);
+        if (elen < 0.90f || elen > 1.10f) return false;
+        if (!std::isfinite(p.payload.trajectory.penetration_depth) ||
+            p.payload.trajectory.penetration_depth <= 0.0f ||
+            p.payload.trajectory.penetration_depth > 2.0f) return false;
+        if (!std::isfinite(p.payload.trajectory.exit_energy) ||
+            p.payload.trajectory.exit_energy <= 0.0f ||
+            p.payload.trajectory.exit_energy > 2.0f) return false;
+        for (size_t i = 0; i < 8; ++i) {
+            if (p.payload.trajectory.reserved[i] != 0u) return false;
+        }
+        return true;
+    }
     if (!std::isfinite(p.payload.synth.energy) || p.payload.synth.energy < 0.0f || p.payload.synth.energy > 2.0f) return false;
     if (!std::isfinite(p.payload.synth.base_freq_hz) || p.payload.synth.base_freq_hz < 5.0f || p.payload.synth.base_freq_hz > 500.0f) return false;
     if (!std::isfinite(p.payload.synth.decay_ms) || p.payload.synth.decay_ms < 10.0f || p.payload.synth.decay_ms > 2000.0f) return false;
@@ -297,26 +315,30 @@ static void test_damage_ghoul2_shield_dedup_and_lethal_order() {
     const float dir_front[3] = { -1.0f, 0.0f, 0.0f };
     LH_EventPacket rx[8];
 
-    /* 1. Lateral flank blaster hit -> 1 single clean packet on pure cylinder, PREFER_EMS */
+    /* 1. Lateral flank blaster hit -> 1 single clean packet on pure cylinder, SUPPRESS_EMS on torso */
     EXPECT_TRUE(LH_JKXR_ProcessDamage(origin, 0.0f, 24, dir_right, nullptr, nullptr, 22, 0, 0, 0, LH_MOD_BLASTER, LH_HL_NONE), "flank blaster");
     size_t n = recv_packets(rx, 8);
     EXPECT_TRUE(n == 1 && packet_sanity_ok(rx[0]), "lateral hit = 1 packet");
     EXPECT_NEAR(rx[0].entry_pos[0], 1.0f, 0.02f, "right flank X=+1.0");
     EXPECT_NEAR(rx[0].entry_pos[2], 0.0f, 0.02f, "right flank Z=0.0");
-    EXPECT_TRUE((rx[0].flags & LH_FLAG_PREFER_EMS) != 0, "blaster PREFER_EMS");
+    EXPECT_TRUE((rx[0].flags & LH_FLAG_SUPPRESS_EMS) != 0 && (rx[0].flags & LH_FLAG_PREFER_EMS) == 0, "blaster torso SUPPRESS_EMS");
+    EXPECT_TRUE(rx[0].payload.synth.decay_ms >= 95.0f, "DamageBlaster decay >= 95 ms");
     EXPECT_TRUE(rx[0].payload.synth.effect_hash == lh_fnv1a_hash("DamageBlaster"), "DamageBlaster hash");
 
     /* 2. Immediate CG_DamageFeedback fallback MUST be suppressed within 120ms window */
     EXPECT_TRUE(!LH_JKXR_ProcessFallbackDamage(90.0f, 22), "CG_DamageFeedback dedup within 120ms");
 
-    /* 3. Ghoul2 HL_HEAD headshot with Disruptor Sniper -> LH_ZONE_HEAD, Y=+1.35, HEADSHOT + PENETRATION */
+    /* 3. Ghoul2 HL_HEAD headshot with Disruptor (dmg=40) -> HEAD + collarbone TORSO, NO C.1 PENETRATION, SUPPRESS_EMS */
     EXPECT_TRUE(LH_JKXR_ProcessDamage(origin, 0.0f, 24, dir_front, nullptr, nullptr, 40, 0, 0, 0, LH_MOD_SNIPER, LH_HL_HEAD), "headshot sniper");
     n = recv_packets(rx, 8);
-    EXPECT_TRUE(n == 1 && packet_sanity_ok(rx[0]), "headshot 1 pkt");
+    EXPECT_TRUE(n == 2 && packet_sanity_ok(rx[0]) && packet_sanity_ok(rx[1]), "headshot = HEAD + collarbone TORSO");
     EXPECT_TRUE(rx[0].zone_hint == LH_ZONE_HEAD, "HEAD zone");
     EXPECT_NEAR(rx[0].entry_pos[1], 1.35f, 0.01f, "HEAD Y=+1.35");
-    EXPECT_TRUE((rx[0].flags & LH_FLAG_HEADSHOT) != 0 && (rx[0].flags & LH_FLAG_PENETRATION) != 0, "HEADSHOT + PENETRATION");
-    EXPECT_TRUE(rx[0].payload.synth.effect_hash == lh_fnv1a_hash("DamageDisruptor"), "DamageDisruptor hash");
+    EXPECT_TRUE((rx[0].flags & LH_FLAG_HEADSHOT) != 0 && (rx[0].flags & LH_FLAG_PENETRATION) == 0, "HEADSHOT without C.1 PENETRATION");
+    EXPECT_TRUE((rx[0].flags & LH_FLAG_SUPPRESS_EMS) != 0, "HEAD SUPPRESS_EMS");
+    EXPECT_TRUE(rx[1].zone_hint == LH_ZONE_TORSO && (rx[1].flags & LH_FLAG_SUPPRESS_EMS) != 0, "collarbone TORSO SUPPRESS_EMS");
+    EXPECT_TRUE(rx[0].payload.synth.effect_hash == lh_fnv1a_hash("DamageDisruptor") &&
+                rx[1].payload.synth.effect_hash == lh_fnv1a_hash("DamageDisruptor"), "DamageDisruptor hash");
 
     /* 4. Ghoul2 HL_CHEST_RT stays on unit horizontal cylinder (sqrt(x^2 + z^2) == 1.0) */
     EXPECT_TRUE(LH_JKXR_ProcessDamage(origin, 0.0f, 24, dir_front, nullptr, nullptr, 25, 0, 0, 0, LH_MOD_SABER, LH_HL_CHEST_RT), "chest_rt saber");
@@ -347,13 +369,15 @@ static void test_damage_ghoul2_shield_dedup_and_lethal_order() {
     EXPECT_TRUE(rx[0].payload.synth.effect_hash == lh_fnv1a_hash("ShieldBreak"), "ShieldBreak distinct hash");
     EXPECT_TRUE((rx[0].flags & LH_FLAG_SUPPRESS_EMS) != 0, "ShieldBreak SUPPRESS_EMS");
 
-    /* 7. Shock damage -> 3-packet batch (torso + L/R EMS arms) sharing DamageShock hash */
+    /* 7. Shock damage -> 3-packet batch (torso SUPPRESS_EMS + L/R EMS arms) sharing DamageShock hash */
     EXPECT_TRUE(LH_JKXR_ProcessDamage(origin, 0.0f, 24, dir_front, nullptr, nullptr, 24, 0, 0, 0, LH_MOD_ELECTROCUTE, LH_HL_CHEST), "shock");
     n = recv_packets(rx, 8);
     EXPECT_TRUE(n == 3, "Shock emits torso + 2 arms");
-    for (size_t i = 0; i < n; ++i) {
-        EXPECT_TRUE(packet_sanity_ok(rx[i]), "shock pkt valid");
-        EXPECT_TRUE((rx[i].flags & LH_FLAG_PREFER_EMS) != 0, "shock PREFER_EMS");
+    EXPECT_TRUE(packet_sanity_ok(rx[0]) && rx[0].zone_hint == LH_ZONE_TORSO && (rx[0].flags & LH_FLAG_SUPPRESS_EMS) != 0, "shock torso SUPPRESS_EMS");
+    EXPECT_TRUE(rx[0].payload.synth.effect_hash == lh_fnv1a_hash("DamageShock"), "shock torso DamageShock hash");
+    for (size_t i = 1; i < n; ++i) {
+        EXPECT_TRUE(packet_sanity_ok(rx[i]), "shock arm pkt valid");
+        EXPECT_TRUE((rx[i].flags & LH_FLAG_PREFER_EMS) != 0, "shock arm PREFER_EMS");
         EXPECT_TRUE(rx[i].payload.synth.effect_hash == lh_fnv1a_hash("DamageShock"), "shared DamageShock hash");
     }
 
@@ -398,32 +422,47 @@ static void test_lightsabers() {
         LH_JKXR_SaberEvent ev;
         const char *tag;
         bool expect_ems;
+        bool expect_sustained;
     };
     const SaberCase cases[] = {
-        { LH_JKXR_SABER_SWING,       "SaberSwing",      false },
-        { LH_JKXR_SABER_CLASH,       "SaberClash",      true  },
-        { LH_JKXR_SABER_LOCK,        "SaberLock",       true  },
-        { LH_JKXR_SABER_DEFLECT,     "SaberDeflect",    true  },
-        { LH_JKXR_SABER_HIT_FLESH,   "SaberHitFlesh",   true  },
-        { LH_JKXR_SABER_HIT_DROID,   "SaberHitDroid",   true  },
-        { LH_JKXR_SABER_SCRAPE_WALL, "SaberScrapeWall", false },
-        { LH_JKXR_SABER_THROW,       "SaberThrow",      false },
-        { LH_JKXR_SABER_CATCH,       "SaberCatch",      true  },
+        { LH_JKXR_SABER_SWING,       "SaberSwing",      false, false },
+        { LH_JKXR_SABER_CLASH,       "SaberClash",      true,  true  },
+        { LH_JKXR_SABER_LOCK,        "SaberLock",       true,  true  },
+        { LH_JKXR_SABER_DEFLECT,     "SaberDeflect",    true,  false },
+        { LH_JKXR_SABER_HIT_FLESH,   "SaberHitFlesh",   true,  false },
+        { LH_JKXR_SABER_HIT_DROID,   "SaberHitDroid",   true,  false },
+        { LH_JKXR_SABER_SCRAPE_WALL, "SaberScrapeWall", false, false },
+        { LH_JKXR_SABER_THROW,       "SaberThrow",      false, false },
+        { LH_JKXR_SABER_CATCH,       "SaberCatch",      true,  false },
     };
     for (const auto &c : cases) {
         LH_JKXR_ResetState();
+        drain_rx();
         EXPECT_TRUE(LH_JKXR_ProcessSaberEvent(c.ev, LH_JKXR_HAND_DOMINANT, true, 1.0f), c.tag);
         n = recv_packets(rx, 8);
         EXPECT_TRUE(n >= 1 && packet_sanity_ok(rx[0]), "saber pkt valid");
         EXPECT_TRUE(rx[0].payload.synth.effect_hash == lh_fnv1a_hash(c.tag), c.tag);
-        if (c.expect_ems) {
-            EXPECT_TRUE((rx[0].flags & LH_FLAG_PREFER_EMS) != 0, "expected PREFER_EMS on primary saber pkt");
-        } else {
-            EXPECT_TRUE((rx[0].flags & LH_FLAG_SUPPRESS_EMS) != 0, "expected SUPPRESS_EMS on saber pkt");
-        }
-        for (size_t i = 1; i < n; ++i) {
-            EXPECT_TRUE(packet_sanity_ok(rx[i]), "saber secondary pkt valid");
+        bool saw_ems = false;
+        bool saw_sust_vibro = false;
+        for (size_t i = 0; i < n; ++i) {
+            EXPECT_TRUE(packet_sanity_ok(rx[i]), "saber pkt valid in batch");
             EXPECT_TRUE(rx[i].payload.synth.effect_hash == rx[0].payload.synth.effect_hash, "batch shares hash");
+            if ((rx[i].flags & LH_FLAG_PREFER_EMS) != 0u) {
+                saw_ems = true;
+            }
+            if ((rx[i].flags & LH_FLAG_SUPPRESS_EMS) != 0u &&
+                (rx[i].flags & LH_FLAG_REPLACE_BY_HASH) != 0u &&
+                (rx[i].flags & LH_FLAG_SUSTAINED) != 0u) {
+                saw_sust_vibro = true;
+            }
+        }
+        if (c.expect_ems) {
+            EXPECT_TRUE(saw_ems, "expected PREFER_EMS in saber batch");
+        } else {
+            EXPECT_TRUE(!saw_ems && (rx[0].flags & LH_FLAG_SUPPRESS_EMS) != 0, "expected SUPPRESS_EMS on saber pkt");
+        }
+        if (c.expect_sustained) {
+            EXPECT_TRUE(saw_sust_vibro, "expected sustained SUPPRESS_EMS vibro pkt");
         }
     }
 
@@ -446,13 +485,14 @@ static void test_star_wars_arsenal() {
     drain_rx();
     LH_EventPacket rx[8];
 
-    /* 1. 2H stabilised E-11 Blaster (right-handed -> ARM_RIGHT EMS + Torso shoulder SUPPRESS_EMS decay>=58ms + ARM_LEFT EMS) */
+    /* 1. 2H stabilised E-11 Blaster (right-handed -> ARM_RIGHT EMS + Torso shoulder SUPPRESS_EMS decay>=85ms + ARM_LEFT EMS) */
     EXPECT_TRUE(LH_JKXR_ProcessWeaponFire(LH_JKXR_WEAP_E11_BLASTER, false, 0.0f, true, true), "E11 2H");
     size_t n = recv_packets(rx, 8);
     EXPECT_TRUE(n == 3, "2H E11 emits 3-pkt batch");
     EXPECT_TRUE(rx[0].zone_hint == LH_ZONE_ARM_RIGHT && (rx[0].flags & LH_FLAG_PREFER_EMS) != 0, "dom arm EMS");
     EXPECT_TRUE(rx[1].zone_hint == LH_ZONE_TORSO && (rx[1].flags & LH_FLAG_SUPPRESS_EMS) != 0, "shoulder SUPPRESS_EMS");
-    EXPECT_TRUE(rx[1].payload.synth.decay_ms >= 58.0f, "shoulder torso_decay >= 58 ms");
+    EXPECT_TRUE(rx[1].payload.synth.decay_ms >= 85.0f, "shoulder torso_decay >= 85 ms");
+    EXPECT_NEAR(rx[1].spread_radius, 0.48f, 0.01f, "E11 torso spread = 0.48");
     EXPECT_TRUE(rx[2].zone_hint == LH_ZONE_ARM_LEFT && (rx[2].flags & LH_FLAG_PREFER_EMS) != 0, "offhand arm EMS");
     EXPECT_TRUE(rx[0].payload.synth.effect_hash == lh_fnv1a_hash("E11Blaster") &&
                 rx[1].payload.synth.effect_hash == rx[0].payload.synth.effect_hash &&
@@ -511,18 +551,22 @@ static void test_force_powers() {
     EXPECT_TRUE(rx[1].zone_hint == LH_ZONE_TORSO && (rx[1].flags & LH_FLAG_SUPPRESS_EMS) != 0, "ForcePush chest SUPPRESS_EMS");
     EXPECT_TRUE(rx[0].payload.synth.effect_hash == lh_fnv1a_hash("ForcePush"), "ForcePush hash");
 
-    /* 2. ForceLightning 1H (left-handed player -> Force hand RIGHT arm) vs 2H (both arms SQUARE PREFER_EMS) */
+    /* 2. ForceLightning 1H (left-handed -> Force hand RIGHT arm: sustained vibro SQUARE + pulsed EMS) vs 2H */
     EXPECT_TRUE(LH_JKXR_ProcessForcePower(LH_JKXR_FORCE_LIGHTNING, false, false, 1.0f), "ForceLightning LH 1H");
     n = recv_packets(rx, 8);
-    EXPECT_TRUE(n == 1 && rx[0].zone_hint == LH_ZONE_ARM_RIGHT, "LH Force hand = ARM_RIGHT");
-    EXPECT_TRUE(rx[0].payload.synth.wave_shape == LH_WAVE_SQUARE && (rx[0].flags & LH_FLAG_PREFER_EMS) != 0, "Lightning SQUARE PREFER_EMS");
+    EXPECT_TRUE(n == 2 && rx[0].zone_hint == LH_ZONE_ARM_RIGHT && rx[1].zone_hint == LH_ZONE_ARM_RIGHT, "LH Force hand = ARM_RIGHT (vibro + EMS)");
+    EXPECT_TRUE(rx[0].payload.synth.wave_shape == LH_WAVE_SQUARE && (rx[0].flags & LH_FLAG_SUPPRESS_EMS) != 0 && (rx[0].flags & LH_FLAG_SUSTAINED) != 0, "Lightning vibro sustained");
+    EXPECT_TRUE((rx[1].flags & LH_FLAG_PREFER_EMS) != 0 && (rx[1].flags & LH_FLAG_SUPPRESS_VIBRO) != 0, "Lightning pulsed EMS");
 
     LH_JKXR_ResetState();
+    drain_rx();
     EXPECT_TRUE(LH_JKXR_ProcessForcePower(LH_JKXR_FORCE_LIGHTNING, true, true, 1.0f), "ForceLightning 2H");
     n = recv_packets(rx, 8);
-    EXPECT_TRUE(n == 2 && rx[0].zone_hint == LH_ZONE_ARM_LEFT && rx[1].zone_hint == LH_ZONE_ARM_RIGHT, "2H Lightning both arms");
+    EXPECT_TRUE(n == 4 && rx[0].zone_hint == LH_ZONE_ARM_LEFT && rx[1].zone_hint == LH_ZONE_ARM_RIGHT, "2H Lightning both arms + EMS pulses");
+    EXPECT_TRUE((rx[2].flags & LH_FLAG_PREFER_EMS) != 0 && (rx[3].flags & LH_FLAG_PREFER_EMS) != 0, "2H Lightning L/R pulsed EMS");
     EXPECT_TRUE(rx[0].payload.synth.effect_hash == lh_fnv1a_hash("ForceLightning") &&
                 rx[1].payload.synth.effect_hash == lh_fnv1a_hash("ForceLightning"), "shared Lightning hash");
+    drain_rx();
 
     /* 3. ForceJump -> LH_ZONE_FEET Y=-1.25 + lower waist, SUPPRESS_EMS */
     EXPECT_TRUE(LH_JKXR_ProcessForcePower(LH_JKXR_FORCE_JUMP, true, false, 1.0f), "ForceJump");
@@ -699,6 +743,150 @@ static void test_all_lh_test_triggers_and_tag_uniqueness() {
     g_tests_passed++;
 }
 
+static void test_wave6_fallback_yaw_c2_spreads_and_anti_tetanus() {
+    LH_JKXR_ResetState();
+    drain_rx();
+    LH_EventPacket rx[8];
+
+    /* 1. Wave 6 SetActiveGame emitted cleanly when configuring UDP transport */
+    EXPECT_TRUE(lh_udp_send_set_active_game("standalone-JKXR"), "SetActiveGame control TX");
+    size_t n = recv_packets(rx, 8);
+    EXPECT_TRUE(n == 1 && rx[0].payload_type == LH_PAYLOAD_CONTROL, "control packet");
+    EXPECT_TRUE(rx[0].payload.control.control_op == LH_CONTROL_SET_ACTIVE_GAME, "SET_ACTIVE_GAME op");
+    EXPECT_TRUE(memcmp(rx[0].payload.control.data.game_id, "standalone-JKXR", 15) == 0, "game_id standalone-JKXR");
+
+    /* 2. Fallback damage relative yaw computation (player-relative viewaxis projection) */
+    EXPECT_NEAR(LH_JKXR_ComputeFallbackRelativeYaw(1.0f, 0.0f), 0.0f, 0.1f, "fallback front -> 0 deg");
+    EXPECT_NEAR(LH_JKXR_ComputeFallbackRelativeYaw(0.0f, 1.0f), 90.0f, 0.1f, "fallback left -> +90 deg");
+    EXPECT_NEAR(LH_JKXR_ComputeFallbackRelativeYaw(0.0f, -1.0f), -90.0f, 0.1f, "fallback right -> -90 deg");
+    EXPECT_NEAR(fabsf(LH_JKXR_ComputeFallbackRelativeYaw(-1.0f, 0.0f)), 180.0f, 0.1f, "fallback back -> +/-180 deg");
+    EXPECT_NEAR(LH_JKXR_ComputeFallbackRelativeYaw(0.0f, 0.0f), 0.0f, 0.01f, "fallback zero safe");
+
+    LH_JKXR_ResetState();
+    LH_JKXR_SetTestNowMs(10000ULL);
+    EXPECT_TRUE(LH_JKXR_ProcessFallbackDamage(LH_JKXR_ComputeFallbackRelativeYaw(0.0f, 1.0f), 25), "fallback left");
+    n = recv_packets(rx, 8);
+    EXPECT_TRUE(n == 1 && packet_sanity_ok(rx[0]), "fallback left valid");
+    EXPECT_NEAR(rx[0].entry_pos[0], -1.0f, 0.02f, "fallback left TCS X=-1.0");
+    EXPECT_TRUE((rx[0].flags & LH_FLAG_SUPPRESS_EMS) != 0, "fallback torso SUPPRESS_EMS");
+    EXPECT_TRUE(rx[0].payload.synth.decay_ms >= 85.0f, "fallback decay >= 85 ms");
+
+    /* 3. Genuine C.2 Trajectory for heavy Disruptor hit (dmg >= 45 on torso) */
+    const float origin[3]    = { 0.0f, 0.0f, 0.0f };
+    const float dir_front[3] = { -1.0f, 0.0f, 0.0f };
+    EXPECT_TRUE(LH_JKXR_ProcessDamage(origin, 0.0f, 24, dir_front, nullptr, nullptr, 75, 0, 0, 0, LH_MOD_SNIPER, LH_HL_CHEST), "heavy disruptor c2");
+    n = recv_packets(rx, 8);
+    EXPECT_TRUE(n == 1 && packet_sanity_ok(rx[0]), "heavy disruptor emits C.2 packet");
+    EXPECT_TRUE((rx[0].flags & LH_FLAG_PENETRATION) != 0, "C.2 PENETRATION flag");
+    EXPECT_TRUE((rx[0].flags & LH_FLAG_SUPPRESS_EMS) != 0, "C.2 torso SUPPRESS_EMS");
+    EXPECT_NEAR(rx[0].entry_pos[2], 1.0f, 0.02f, "C.2 entry Z=+1.0 (front)");
+    EXPECT_NEAR(rx[0].payload.trajectory.exit_dir[0], 0.0f, 0.02f, "C.2 exit_dir X=0");
+    EXPECT_NEAR(rx[0].payload.trajectory.exit_dir[2], -1.0f, 0.02f, "C.2 exit_dir Z=-1 (back)");
+    EXPECT_TRUE(rx[0].payload.trajectory.penetration_depth >= 0.55f, "C.2 penetration depth");
+    EXPECT_TRUE(rx[0].payload.trajectory.exit_energy >= 0.50f, "C.2 exit energy");
+
+    lh_udp_set_intensity(0.5f);
+    EXPECT_TRUE(LH_JKXR_ProcessDamage(origin, 0.0f, 24, dir_front, nullptr, nullptr, 75, 0, 0, 0, LH_MOD_SNIPER, LH_HL_CHEST), "c2 scaled");
+    n = recv_packets(rx, 8);
+    EXPECT_TRUE(n == 1 && packet_sanity_ok(rx[0]), "C.2 scaled valid");
+    EXPECT_NEAR(rx[0].payload.trajectory.exit_dir[2], -1.0f, 0.02f, "C.2 intensity scaling preserves exit_dir");
+    lh_udp_set_intensity(1.0f);
+
+    /* 4. Differentiated per-class weapon torso spreads + torso_decay >= 85 ms */
+    LH_JKXR_WeaponId weaps[] = {
+        LH_JKXR_WEAP_BRYAR_PISTOL, LH_JKXR_WEAP_E11_BLASTER, LH_JKXR_WEAP_BOWCASTER,
+        LH_JKXR_WEAP_HEAVY_REPEATER, LH_JKXR_WEAP_DISRUPTOR
+    };
+    float exp_spreads[] = { 0.34f, 0.48f, 0.68f, 0.58f, 0.95f };
+    for (size_t i = 0; i < 5; ++i) {
+        bool alt = (weaps[i] == LH_JKXR_WEAP_DISRUPTOR);
+        EXPECT_TRUE(LH_JKXR_ProcessWeaponFire(weaps[i], alt, 0.0f, true, false), "weapon fire");
+        n = recv_packets(rx, 8);
+        EXPECT_TRUE(n >= 2 && rx[1].zone_hint == LH_ZONE_TORSO, "weapon torso layer");
+        EXPECT_NEAR(rx[1].spread_radius, exp_spreads[i], 0.02f, "differentiated torso spread");
+        EXPECT_TRUE(rx[1].payload.synth.decay_ms >= 85.0f, "weapon torso decay >= 85 ms");
+    }
+
+    /* 5. ForceRage single central Z=0.0 packet */
+    EXPECT_TRUE(LH_JKXR_ProcessForcePower(LH_JKXR_FORCE_RAGE, true, false, 1.0f), "ForceRage");
+    n = recv_packets(rx, 8);
+    EXPECT_TRUE(n == 1 && rx[0].zone_hint == LH_ZONE_TORSO, "ForceRage single central pkt");
+    EXPECT_NEAR(rx[0].entry_pos[2], 0.0f, 0.01f, "ForceRage Z=0.0");
+    EXPECT_TRUE((rx[0].flags & LH_FLAG_BYPASS_LIMITER) != 0 && (rx[0].flags & LH_FLAG_SUPPRESS_EMS) != 0, "ForceRage flags");
+
+    /* 6. All 4 Anti-Tetanus loops (>= 220 ms EMS gap) + StopByHash on idle timeout */
+    LH_JKXR_ResetState();
+    drain_rx();
+    LH_JKXR_SetTestNowMs(20000ULL);
+    EXPECT_TRUE(LH_JKXR_ProcessForcePower(LH_JKXR_FORCE_LIGHTNING, false, false, 1.0f), "Lightning t=0");
+    n = recv_packets(rx, 8);
+    EXPECT_TRUE(n == 2 && (rx[1].flags & LH_FLAG_PREFER_EMS) != 0 && rx[1].payload.synth.decay_ms <= 60.0f, "Lightning cold EMS <= 60ms");
+    EXPECT_TRUE(LH_JKXR_GetActiveSustainedMask() != 0u, "sustained mask armed");
+
+    LH_JKXR_SetTestNowMs(20100ULL);
+    EXPECT_TRUE(LH_JKXR_ProcessForcePower(LH_JKXR_FORCE_LIGHTNING, false, false, 1.0f), "Lightning t=+100");
+    n = recv_packets(rx, 8);
+    EXPECT_TRUE(n == 1 && (rx[0].flags & LH_FLAG_SUPPRESS_EMS) != 0, "Lightning +100ms vibro ONLY (no EMS)");
+
+    LH_JKXR_SetTestNowMs(20290ULL);
+    EXPECT_TRUE(LH_JKXR_ProcessForcePower(LH_JKXR_FORCE_LIGHTNING, false, false, 1.0f), "Lightning t=+290");
+    n = recv_packets(rx, 8);
+    EXPECT_TRUE(n == 2 && (rx[1].flags & LH_FLAG_PREFER_EMS) != 0, "Lightning +290ms EMS >= 220ms gap");
+
+    /* ForceGrip, SaberClash, SaberLock rapid tick EMS suppression and <= 75 ms watchdog refresh */
+    LH_JKXR_SetTestNowMs(21000ULL);
+    EXPECT_TRUE(LH_JKXR_ProcessForcePower(LH_JKXR_FORCE_GRIP, true, false, 1.0f), "Grip t=0");
+    n = recv_packets(rx, 8);
+    EXPECT_TRUE(n == 2 && (rx[1].flags & LH_FLAG_PREFER_EMS) != 0, "Grip cold EMS");
+    EXPECT_TRUE(rx[0].payload.synth.decay_ms >= 95.0f && rx[0].payload.synth.decay_ms <= 105.0f,
+                "ForceGrip decay in 95..105 ms");
+    LH_JKXR_SetTestNowMs(21075ULL);
+    EXPECT_TRUE(LH_JKXR_ProcessForcePower(LH_JKXR_FORCE_GRIP, true, false, 1.0f), "Grip t=+75 (< 80 ms watchdog margin)");
+    n = recv_packets(rx, 8);
+    EXPECT_TRUE(n == 1 && (rx[0].flags & LH_FLAG_SUPPRESS_EMS) != 0, "Grip +75ms vibro ONLY");
+
+    LH_JKXR_SetTestNowMs(22000ULL);
+    EXPECT_TRUE(LH_JKXR_ProcessSaberEvent(LH_JKXR_SABER_CLASH, LH_JKXR_HAND_DOMINANT, true, 1.0f), "Clash t=0");
+    n = recv_packets(rx, 8);
+    EXPECT_TRUE(n == 3 && (rx[2].flags & LH_FLAG_PREFER_EMS) != 0, "Clash cold EMS");
+    LH_JKXR_SetTestNowMs(22100ULL);
+    EXPECT_TRUE(LH_JKXR_ProcessSaberEvent(LH_JKXR_SABER_CLASH, LH_JKXR_HAND_DOMINANT, true, 1.0f), "Clash t=+100");
+    n = recv_packets(rx, 8);
+    EXPECT_TRUE(n == 2 && (rx[0].flags & LH_FLAG_SUPPRESS_EMS) != 0 && (rx[1].flags & LH_FLAG_SUPPRESS_EMS) != 0, "Clash +100ms vibro ONLY");
+
+    LH_JKXR_SetTestNowMs(23000ULL);
+    EXPECT_TRUE(LH_JKXR_ProcessSaberEvent(LH_JKXR_SABER_LOCK, LH_JKXR_HAND_BOTH, true, 1.0f), "Lock t=0");
+    n = recv_packets(rx, 8);
+    EXPECT_TRUE(n == 5 && (rx[3].flags & LH_FLAG_PREFER_EMS) != 0, "Lock cold EMS");
+    LH_JKXR_SetTestNowMs(23075ULL);
+    EXPECT_TRUE(LH_JKXR_ProcessSaberEvent(LH_JKXR_SABER_LOCK, LH_JKXR_HAND_BOTH, true, 1.0f), "Lock t=+75 (< 80 ms watchdog margin)");
+    n = recv_packets(rx, 8);
+    EXPECT_TRUE(n == 3 && (rx[0].flags & LH_FLAG_SUPPRESS_EMS) != 0, "Lock +75ms vibro ONLY");
+
+    /* Staleness StopByHash when idle > 180 ms */
+    LH_JKXR_ProcessFrameState(24000ULL, true, false, false, 100, 0, 100, true, false, false, true, true, false, false);
+    n = recv_packets(rx, 8);
+    EXPECT_TRUE(n >= 1 && rx[0].payload_type == LH_PAYLOAD_CONTROL &&
+                rx[0].payload.control.control_op == LH_CONTROL_STOP_BY_HASH, "FrameState idle StopByHash");
+    EXPECT_TRUE(LH_JKXR_GetActiveSustainedMask() == 0u, "sustained mask cleared after StopByHash");
+
+    /* ResetState emits StopByHash for any active sustained loop before zeroing state */
+    LH_JKXR_SetTestNowMs(25000ULL);
+    EXPECT_TRUE(LH_JKXR_ProcessForcePower(LH_JKXR_FORCE_GRIP, true, false, 1.0f), "Arm ForceGrip before ResetState");
+    drain_rx();
+    EXPECT_TRUE(LH_JKXR_GetActiveSustainedMask() != 0u, "ForceGrip sustained bit armed");
+    LH_JKXR_ResetState();
+    n = recv_packets(rx, 8);
+    EXPECT_TRUE(n >= 1 && rx[0].payload_type == LH_PAYLOAD_CONTROL &&
+                rx[0].payload.control.control_op == LH_CONTROL_STOP_BY_HASH &&
+                rx[0].payload.control.data.stop.effect_hash == lh_fnv1a_hash("ForceGrip"),
+                "ResetState emits StopByHash for active ForceGrip");
+    EXPECT_TRUE(LH_JKXR_GetActiveSustainedMask() == 0u, "sustained mask cleared after ResetState");
+
+    LH_JKXR_SetTestNowMs(0ULL);
+    g_tests_passed++;
+}
+
 int main() {
 #ifdef JK2_MODE
     const char *mode = "Jedi Outcast (JK2_MODE)";
@@ -717,6 +905,7 @@ int main() {
     test_force_powers();
     test_environment_pickups_and_frame_state();
     test_all_lh_test_triggers_and_tag_uniqueness();
+    test_wave6_fallback_yaw_c2_spreads_and_anti_tetanus();
 
     LH_JKXR_Shutdown();
     if (g_rx_fd >= 0) close(g_rx_fd);

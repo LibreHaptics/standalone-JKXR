@@ -146,6 +146,8 @@ void CG_DamageFeedback( int yawByte, int pitchByte, int damage ) {
 		kick = 10;
 
 	// if yaw and pitch are both 255, make the damage always centered (falling, etc)
+	float rawFront = 1.0f;
+	float rawLeft  = 0.0f;
 	if ( yawByte == 255 && pitchByte == 255 ) {
 		cg.damageX = 0;
 		cg.damageY = 0;
@@ -166,6 +168,8 @@ void CG_DamageFeedback( int yawByte, int pitchByte, int damage ) {
 		front = DotProduct (dir, cg.refdef.viewaxis[0] );
 		left = DotProduct (dir, cg.refdef.viewaxis[1] );
 		up = DotProduct (dir, cg.refdef.viewaxis[2] );
+		rawFront = front;
+		rawLeft  = left;
 
 		dir[0] = front;
 		dir[1] = left;
@@ -210,7 +214,7 @@ void CG_DamageFeedback( int yawByte, int pitchByte, int damage ) {
 	cg.damageTime = cg.snap->serverTime;
 
 	{
-		float fbYaw = ( yawByte == 255 && pitchByte == 255 ) ? 0.0f : yaw;
+		float fbYaw = ( yawByte == 255 && pitchByte == 255 ) ? 0.0f : LH_JKXR_ComputeFallbackRelativeYaw( rawFront, rawLeft );
 		LH_JKXR_ProcessFallbackDamage( fbYaw, damage );
 	}
 }

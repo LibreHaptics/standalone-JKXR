@@ -474,6 +474,26 @@ LH_JKXR_API bool LH_JKXR_TriggerTestEffect(
     bool weapon_stabilised
 );
 
+/**
+ * Computes player-relative horizontal yaw (deg: 0=front, +90=left, -90=right, 180=back)
+ * from CG_DamageFeedback viewaxis dot projections before viewkick clamping.
+ */
+LH_JKXR_API float LH_JKXR_ComputeFallbackRelativeYaw(float raw_front, float raw_left);
+
+/**
+ * Emits Wave 6 StopByHash for any active sustained haptic loops and clears the mask.
+ */
+LH_JKXR_API bool LH_JKXR_StopAllSustained(void);
+
+/**
+ * Returns the internal bitmask of currently active sustained haptic loops (diagnostics/tests).
+ */
+LH_JKXR_API uint32_t LH_JKXR_GetActiveSustainedMask(void);
+
+#ifdef LH_STANDALONE_TEST
+LH_JKXR_API void LH_JKXR_SetTestNowMs(uint64_t now_ms);
+#endif
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

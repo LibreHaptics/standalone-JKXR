@@ -137,9 +137,33 @@ typedef struct {
     uint64_t last_heartbeat_ms;
     uint64_t next_heartbeat_dub_ms;
     float    pending_dub_energy;
+
+    /* Anti-Tetanus EMS pacing & Wave 6 sustained loop mask */
+    uint64_t last_saber_clash_ems_ms;
+    uint64_t last_saber_lock_ems_ms;
+    uint64_t last_force_lightning_ems_ms;
+    uint64_t last_force_grip_ems_ms;
+    uint32_t active_sustained_mask;
+    uint64_t sustained_last_tick_ms[4];
 } LH_JKXR_RuntimeState;
 
+enum {
+    LH_JKXR_SUST_SABER_CLASH     = 1u << 0,
+    LH_JKXR_SUST_SABER_LOCK      = 1u << 1,
+    LH_JKXR_SUST_FORCE_LIGHTNING = 1u << 2,
+    LH_JKXR_SUST_FORCE_GRIP      = 1u << 3
+};
+
+static const uint64_t LH_JKXR_EMS_PULSE_MIN_INTERVAL_MS = 285ULL;
+
 static LH_JKXR_RuntimeState g_lh;
+
+#ifdef LH_STANDALONE_TEST
+static uint64_t g_lh_test_now_ms = 0ULL;
+void LH_JKXR_SetTestNowMs(uint64_t now_ms) {
+    g_lh_test_now_ms = now_ms;
+}
+#endif
 
 /* ============================================================================
  * Utility Helpers
@@ -160,6 +184,11 @@ static inline bool lh_vec3_nonzero(const float v[3]) {
 }
 
 static uint64_t lh_now_ms(void) {
+#ifdef LH_STANDALONE_TEST
+    if (g_lh_test_now_ms != 0ULL) {
+        return g_lh_test_now_ms;
+    }
+#endif
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000ULL);
@@ -250,6 +279,7 @@ static bool lh_emit_one(const char *tag, const LH_EventPacket *pkt) {
     if (!pkt) return false;
     LH_EventPacket stamped = *pkt;
     if (stamped.payload_type == (uint8_t)LH_PAYLOAD_PARAMETRIC &&
+        (stamped.flags & (uint16_t)LH_FLAG_PENETRATION) == 0u &&
         stamped.payload.synth.effect_hash == 0u &&
         tag && tag[0]) {
         stamped.payload.synth.effect_hash = lh_fnv1a_hash(tag);
@@ -277,6 +307,7 @@ static bool lh_emit_batch(const char *tag, const LH_EventPacket *pkts, size_t co
         for (size_t i = 0; i < chunk; ++i) {
             stamped[i] = pkts[offset + i];
             if (stamped[i].payload_type == (uint8_t)LH_PAYLOAD_PARAMETRIC &&
+                (stamped[i].flags & (uint16_t)LH_FLAG_PENETRATION) == 0u &&
                 stamped[i].payload.synth.effect_hash == 0u) {
                 stamped[i].payload.synth.effect_hash = tag_hash;
             }
@@ -292,6 +323,59 @@ static bool lh_emit_batch(const char *tag, const LH_EventPacket *pkts, size_t co
     return all_ok;
 }
 
+static const char *const k_jkxr_sustained_tags[4] = {
+    "SaberClash",
+    "SaberLock",
+    "ForceLightning",
+    "ForceGrip"
+};
+
+static void lh_mark_sustained_active(uint32_t bit, uint64_t now_ms) {
+    g_lh.active_sustained_mask |= bit;
+    for (int i = 0; i < 4; ++i) {
+        if ((bit & (1u << i)) != 0u) {
+            g_lh.sustained_last_tick_ms[i] = now_ms;
+        }
+    }
+}
+
+static bool lh_stop_sustained_mask(uint32_t stop_mask) {
+    uint32_t to_stop = g_lh.active_sustained_mask & stop_mask;
+    if (to_stop == 0u) {
+        return false;
+    }
+
+    LH_EventPacket stops[4];
+    size_t count = 0;
+    for (int i = 0; i < 4; ++i) {
+        uint32_t bit = (1u << i);
+        if ((to_stop & bit) != 0u) {
+            stops[count++] = lh_make_stop_by_hash(lh_fnv1a_hash(k_jkxr_sustained_tags[i]), true);
+            g_lh.sustained_last_tick_ms[i] = 0ULL;
+        }
+    }
+    g_lh.active_sustained_mask &= ~to_stop;
+    return (count > 0) ? lh_udp_send_batch(stops, count) : false;
+}
+
+bool LH_JKXR_StopAllSustained(void) {
+    return lh_stop_sustained_mask(0x0Fu);
+}
+
+uint32_t LH_JKXR_GetActiveSustainedMask(void) {
+    return g_lh.active_sustained_mask;
+}
+
+float LH_JKXR_ComputeFallbackRelativeYaw(float raw_front, float raw_left) {
+    if (!isfinite(raw_front) || !isfinite(raw_left)) {
+        return 0.0f;
+    }
+    if ((raw_front * raw_front + raw_left * raw_left) <= 1e-6f) {
+        return 0.0f;
+    }
+    return atan2f(raw_left, raw_front) * (float)(180.0 / M_PI);
+}
+
 static bool lh_hand_is_right(LH_JKXR_HandSel hand, bool right_handed) {
     if (hand == LH_JKXR_HAND_OFFHAND) {
         return !right_handed;
@@ -304,6 +388,8 @@ static bool lh_hand_is_right(LH_JKXR_HandSel hand, bool right_handed) {
  * ============================================================================ */
 
 void LH_JKXR_ResetState(void) {
+    (void)LH_JKXR_StopAllSustained();
+
     bool was_init        = g_lh.initialized;
     LH_JKXR_PrintfFn cb  = g_lh.printf_cb;
     bool hb              = g_lh.heartbeat_enabled;
@@ -346,6 +432,7 @@ void LH_JKXR_Init(void) {
     if (lh_udp_init(LH_UDP_DEFAULT_HOST, LH_UDP_DEFAULT_PORT)) {
         snprintf(g_lh.synced_host, sizeof(g_lh.synced_host), "%s", LH_UDP_DEFAULT_HOST);
         g_lh.synced_port = LH_UDP_DEFAULT_PORT;
+        (void)lh_udp_send_set_active_game("standalone-JKXR");
     }
 
 #ifdef JK2_MODE
@@ -361,6 +448,7 @@ void LH_JKXR_Init(void) {
 
 void LH_JKXR_Shutdown(void) {
     if (!g_lh.initialized) return;
+    (void)LH_JKXR_StopAllSustained();
     g_lh.initialized = false;
     lh_udp_shutdown();
 }
@@ -390,6 +478,9 @@ void LH_JKXR_SyncConfig(const LH_JKXR_Config *cfg) {
         if (lh_udp_configure(want_host, (uint16_t)want_port)) {
             snprintf(g_lh.synced_host, sizeof(g_lh.synced_host), "%s", want_host);
             g_lh.synced_port = want_port;
+            if (cfg->enable) {
+                (void)lh_udp_send_set_active_game("standalone-JKXR");
+            }
         }
     }
 }
@@ -910,41 +1001,42 @@ bool LH_JKXR_ProcessDamage(
     switch (kind) {
         case LH_JKXR_DMG_SABER:
             tag = "DamageSaber";
-            energy    = lh_clampf((float)total_dmg / 28.0f, 0.52f, 1.48f);
-            sharpness = 1.0f;
-            base_freq = 260.0f;
+            energy    = lh_clampf((float)total_dmg / 30.0f, 0.42f, 1.32f);
+            sharpness = 0.98f;
+            base_freq = 250.0f;
             glide     = -115.0f;
-            decay_ms  = 92.0f;
-            spread    = 0.16f;
-            wave      = (uint8_t)LH_WAVE_TRIANGLE;
+            decay_ms  = 98.0f;
+            spread    = 0.28f;
+            wave      = (uint8_t)LH_WAVE_IMPULSE;
+            if (total_dmg >= 45) flags |= (uint16_t)LH_FLAG_BYPASS_LIMITER;
             prefer_ems = true;
             shield_modulatable = true;
             break;
 
         case LH_JKXR_DMG_DISRUPTOR:
             tag = "DamageDisruptor";
-            energy    = lh_clampf((float)total_dmg / 26.0f, 0.62f, 1.52f);
+            energy    = lh_clampf((float)total_dmg / 28.0f, 0.54f, 1.35f);
             sharpness = 1.0f;
             base_freq = 245.0f;
             glide     = -165.0f;
-            decay_ms  = 84.0f;
-            spread    = 0.08f;
-            wave      = (uint8_t)LH_WAVE_SQUARE;
-            flags    |= (uint16_t)(LH_FLAG_PENETRATION | LH_FLAG_BYPASS_LIMITER);
+            decay_ms  = 105.0f;
+            spread    = 0.20f;
+            wave      = (uint8_t)LH_WAVE_IMPULSE;
+            if (total_dmg >= 45 || hit.is_headshot) flags |= (uint16_t)LH_FLAG_BYPASS_LIMITER;
             prefer_ems = true;
             shield_modulatable = true;
             break;
 
         case LH_JKXR_DMG_SHOCK:
             tag = "DamageShock";
-            energy    = lh_clampf((float)total_dmg / 24.0f, 0.52f, 1.40f);
-            sharpness = 1.0f;
-            base_freq = 280.0f;
+            energy    = lh_clampf((float)total_dmg / 26.0f, 0.48f, 1.30f);
+            sharpness = 0.98f;
+            base_freq = 275.0f;
             glide     = 40.0f;
             decay_ms  = 118.0f;
             spread    = 0.62f;
             wave      = (uint8_t)LH_WAVE_SQUARE;
-            prefer_ems = true;
+            prefer_ems = false;
             emit_dual_shock = true;
             shield_modulatable = true;
             break;
@@ -957,12 +1049,12 @@ bool LH_JKXR_ProcessDamage(
             hit.zone_hint = (uint8_t)LH_ZONE_TORSO;
             hit.is_headshot = false;
             flags = (uint16_t)LH_FLAG_NONE;
-            energy    = lh_clampf((float)total_dmg / 18.0f, 0.45f, 1.10f);
-            sharpness = 0.18f;
-            base_freq = 42.0f;
+            energy    = lh_clampf((float)total_dmg / 20.0f, 0.38f, 1.02f);
+            sharpness = 0.20f;
+            base_freq = 44.0f;
             glide     = -10.0f;
             decay_ms  = 240.0f;
-            spread    = 0.42f;
+            spread    = 0.44f;
             wave      = (uint8_t)LH_WAVE_SINE;
             prefer_ems = false;
             break;
@@ -975,7 +1067,7 @@ bool LH_JKXR_ProcessDamage(
             hit.zone_hint = (uint8_t)LH_ZONE_TORSO;
             hit.is_headshot = false;
             flags = (uint16_t)LH_FLAG_NONE;
-            energy    = lh_clampf((float)total_dmg / 18.0f, 0.40f, 1.02f);
+            energy    = lh_clampf((float)total_dmg / 20.0f, 0.36f, 0.96f);
             sharpness = 0.24f;
             base_freq = 68.0f;
             glide     = -28.0f;
@@ -988,10 +1080,10 @@ bool LH_JKXR_ProcessDamage(
         case LH_JKXR_DMG_EXPLOSION:
             g_lh.last_explosion_dmg_ms = now;
             tag = "DamageExplosion";
-            energy    = lh_clampf((float)total_dmg / 26.0f, 0.54f, 1.48f);
-            sharpness = 0.38f;
-            base_freq = 28.0f;
-            glide     = -10.0f;
+            energy    = lh_clampf((float)total_dmg / 28.0f, 0.54f, 1.35f);
+            sharpness = 0.42f;
+            base_freq = 32.0f;
+            glide     = -12.0f;
             decay_ms  = 390.0f;
             spread    = 1.15f;
             wave      = (uint8_t)LH_WAVE_NOISE;
@@ -1001,13 +1093,13 @@ bool LH_JKXR_ProcessDamage(
 
         case LH_JKXR_DMG_MELEE:
             tag = "DamageMelee";
-            energy    = lh_clampf((float)total_dmg / 26.0f, 0.44f, 1.32f);
+            energy    = lh_clampf((float)total_dmg / 28.0f, 0.36f, 1.15f);
             sharpness = 0.88f;
             base_freq = 128.0f;
             glide     = -58.0f;
-            decay_ms  = 86.0f;
-            spread    = 0.24f;
-            wave      = (uint8_t)LH_WAVE_TRIANGLE;
+            decay_ms  = 94.0f;
+            spread    = 0.34f;
+            wave      = (uint8_t)LH_WAVE_NOISE;
             prefer_ems = true;
             shield_modulatable = true;
             break;
@@ -1021,13 +1113,14 @@ bool LH_JKXR_ProcessDamage(
             hit.zone_hint = (uint8_t)LH_ZONE_FEET;
             hit.is_headshot = false;
             flags &= (uint16_t)(~LH_FLAG_HEADSHOT);
-            energy    = lh_clampf((float)total_dmg / 24.0f, 0.44f, 1.30f);
+            energy    = lh_clampf((float)total_dmg / 26.0f, 0.40f, 1.25f);
             sharpness = 0.54f;
             base_freq = 44.0f;
             glide     = -14.0f;
             decay_ms  = 185.0f;
             spread    = 0.65f;
             wave      = (uint8_t)LH_WAVE_SINE;
+            if (total_dmg >= 40) flags |= (uint16_t)LH_FLAG_BYPASS_LIMITER;
             prefer_ems = false;
             emit_fall_waist = true;
             break;
@@ -1040,7 +1133,7 @@ bool LH_JKXR_ProcessDamage(
             hit.zone_hint = (uint8_t)LH_ZONE_TORSO;
             hit.is_headshot = false;
             flags = (uint16_t)LH_FLAG_NONE;
-            energy    = lh_clampf(0.42f + (float)total_dmg * 0.02f, 0.42f, 0.90f);
+            energy    = lh_clampf(0.36f + (float)total_dmg * 0.02f, 0.36f, 0.85f);
             sharpness = 0.18f;
             base_freq = 36.0f;
             glide     = -10.0f;
@@ -1058,7 +1151,7 @@ bool LH_JKXR_ProcessDamage(
             hit.zone_hint = (uint8_t)LH_ZONE_TORSO;
             hit.is_headshot = false;
             flags = (uint16_t)LH_FLAG_NONE;
-            energy    = lh_clampf(0.38f + (float)total_dmg * 0.02f, 0.38f, 0.90f);
+            energy    = lh_clampf(0.34f + (float)total_dmg * 0.02f, 0.34f, 0.85f);
             sharpness = 0.22f;
             base_freq = 78.0f;
             glide     = 14.0f;
@@ -1070,7 +1163,7 @@ bool LH_JKXR_ProcessDamage(
 
         case LH_JKXR_DMG_BURN:
             tag = "DamageBurn";
-            energy    = lh_clampf((float)total_dmg / 22.0f, 0.32f, 0.98f);
+            energy    = lh_clampf((float)total_dmg / 24.0f, 0.32f, 0.92f);
             sharpness = 0.24f;
             base_freq = 110.0f;
             glide     = 22.0f;
@@ -1082,26 +1175,28 @@ bool LH_JKXR_ProcessDamage(
 
         case LH_JKXR_DMG_CRUSH:
             tag = "DamageCrush";
-            energy    = lh_clampf((float)total_dmg / 24.0f, 0.56f, 1.42f);
+            energy    = lh_clampf((float)total_dmg / 26.0f, 0.52f, 1.32f);
             sharpness = 0.58f;
             base_freq = 46.0f;
             glide     = -14.0f;
             decay_ms  = 210.0f;
             spread    = 0.80f;
-            wave      = (uint8_t)LH_WAVE_SINE;
+            wave      = (uint8_t)LH_WAVE_NOISE;
+            if (total_dmg >= 40) flags |= (uint16_t)LH_FLAG_BYPASS_LIMITER;
             prefer_ems = false;
             break;
 
         case LH_JKXR_DMG_BLASTER:
         default:
             tag = "DamageBlaster";
-            energy    = lh_clampf((float)total_dmg / 26.0f, 0.40f, 1.35f);
+            energy    = lh_clampf((float)total_dmg / 32.0f, 0.35f, 1.18f);
             sharpness = 0.94f;
-            base_freq = 188.0f;
-            glide     = -112.0f;
-            decay_ms  = 54.0f;
-            spread    = (openjk_mod == LH_MOD_FLECHETTE) ? 0.24f : 0.10f;
-            wave      = (uint8_t)LH_WAVE_SINE;
+            base_freq = 185.0f;
+            glide     = -105.0f;
+            decay_ms  = 98.0f;
+            spread    = (openjk_mod == LH_MOD_FLECHETTE) ? 0.44f : 0.24f;
+            wave      = (uint8_t)LH_WAVE_IMPULSE;
+            if (total_dmg >= 45) flags |= (uint16_t)LH_FLAG_BYPASS_LIMITER;
             prefer_ems = true;
             shield_modulatable = true;
             break;
@@ -1115,32 +1210,94 @@ bool LH_JKXR_ProcessDamage(
     if (shield_modulatable && shield_majority) {
         tag       = "DamageShield";
         base_freq = lh_clampf(base_freq * 1.28f, 110.0f, 340.0f);
-        spread    = lh_clampf(spread * 1.80f, 0.24f, 0.80f);
+        spread    = lh_clampf(spread * 1.60f, 0.38f, 0.85f);
+        wave      = (uint8_t)LH_WAVE_SINE;
         if (shield_full) {
             sharpness  = lh_clampf(sharpness * 0.74f, 0.32f, 0.78f);
             prefer_ems = false;
         }
     }
 
-    flags |= (uint16_t)(prefer_ems ? LH_FLAG_PREFER_EMS : LH_FLAG_SUPPRESS_EMS);
+    /* NEVER set PREFER_EMS on Torso, Head, or Feet zones — arms/hands only */
+    bool zone_allows_ems = (
+        hit.zone_hint == (uint8_t)LH_ZONE_ARM_LEFT ||
+        hit.zone_hint == (uint8_t)LH_ZONE_ARM_RIGHT ||
+        hit.zone_hint == (uint8_t)LH_ZONE_HAND_LEFT ||
+        hit.zone_hint == (uint8_t)LH_ZONE_HAND_RIGHT
+    );
+    bool final_prefer_ems = prefer_ems && zone_allows_ems;
+    flags |= (uint16_t)(final_prefer_ems ? LH_FLAG_PREFER_EMS : LH_FLAG_SUPPRESS_EMS);
 
     LH_EventPacket batch[3];
     size_t count = 0;
 
-    /* Clean single directional packet on pure TCS unit cylinder */
-    batch[count++] = lh_make_packet(
-        (uint8_t)LH_BUS_CRITICAL_IMPACT,
-        hit.zone_hint,
-        flags,
-        hit.x, hit.y, hit.z,
-        spread,
-        energy,
-        sharpness,
-        base_freq,
-        glide,
-        decay_ms,
-        wave
+    /* Heavy piercing Disruptor hit on torso uses ABI v1.1 C.2 Trajectory (entry + exit cavitation) */
+    bool emit_c2_penetration = (
+        kind == LH_JKXR_DMG_DISRUPTOR &&
+        !shield_majority &&
+        !hit.is_headshot &&
+        hit.zone_hint == (uint8_t)LH_ZONE_TORSO &&
+        have_dir &&
+        total_dmg >= 45
     );
+
+    if (emit_c2_penetration) {
+        float safe_yaw = isfinite(player_yaw_deg) ? player_yaw_deg : 0.0f;
+        float yaw_rad  = safe_yaw * (float)(M_PI / 180.0);
+        float cos_y    = cosf(yaw_rad);
+        float sin_y    = sinf(yaw_rad);
+        /* OpenJK dir travels attacker -> player; project +dir into local TCS (X=right, Y=up, Z=front) */
+        float exit_fwd   = dir[0] * cos_y + dir[1] * sin_y;
+        float exit_right = dir[0] * sin_y - dir[1] * cos_y;
+        float exit_up    = dir[2];
+        float depth      = lh_clampf(0.50f + (float)(total_dmg - 45) / 70.0f, 0.55f, 0.98f);
+        float exit_e     = lh_clampf(energy * 0.85f, 0.52f, 1.35f);
+
+        batch[count++] = lh_make_penetration_packet(
+            hit.x, hit.y, hit.z,
+            exit_right, exit_up, exit_fwd,
+            depth,
+            exit_e,
+            0.16f,
+            LH_BUS_CRITICAL_IMPACT,
+            LH_ZONE_TORSO,
+            (uint16_t)(flags & ~(uint16_t)LH_FLAG_HEADSHOT)
+        );
+    } else {
+        /* Clean single directional packet on pure TCS unit cylinder */
+        batch[count++] = lh_make_packet(
+            (uint8_t)LH_BUS_CRITICAL_IMPACT,
+            hit.zone_hint,
+            flags,
+            hit.x, hit.y, hit.z,
+            spread,
+            energy,
+            sharpness,
+            base_freq,
+            glide,
+            decay_ms,
+            wave
+        );
+    }
+
+    if (hit.is_headshot && count < 3) {
+        /* Upper-chest / collarbone torso accent ensures headshots feel grounded on full vests */
+        batch[count++] = lh_make_packet(
+            (uint8_t)LH_BUS_CRITICAL_IMPACT,
+            (uint8_t)LH_ZONE_TORSO,
+            (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS),
+            lh_clampf(hit.x * 0.65f, -0.55f, 0.55f),
+            LH_TCS_SHOULDER_Y,
+            (hit.z >= 0.0f) ? LH_TCS_SHOULDER_FRONT_Z : LH_TCS_SHOULDER_BACK_Z,
+            0.48f,
+            lh_clampf(energy * 0.58f, 0.35f, 0.85f),
+            0.78f,
+            115.0f,
+            -45.0f,
+            105.0f,
+            (uint8_t)LH_WAVE_TRIANGLE
+        );
+    }
 
     if (emit_fall_waist && count < 3) {
         batch[count++] = lh_make_packet(
@@ -1165,11 +1322,11 @@ bool LH_JKXR_ProcessDamage(
             (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS),
             -LH_TCS_ARM_X, LH_TCS_ARM_Y, LH_TCS_ARM_Z,
             0.25f,
-            energy * 0.74f,
+            lh_clampf(energy * 0.74f, 0.38f, 1.05f),
             0.96f,
             260.0f,
             32.0f,
-            96.0f,
+            85.0f,
             (uint8_t)LH_WAVE_SQUARE
         );
         batch[count++] = lh_make_packet(
@@ -1178,11 +1335,11 @@ bool LH_JKXR_ProcessDamage(
             (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS),
             LH_TCS_ARM_X, LH_TCS_ARM_Y, LH_TCS_ARM_Z,
             0.25f,
-            energy * 0.74f,
+            lh_clampf(energy * 0.74f, 0.38f, 1.05f),
             0.96f,
             260.0f,
             32.0f,
-            96.0f,
+            85.0f,
             (uint8_t)LH_WAVE_SQUARE
         );
     }
@@ -1229,15 +1386,16 @@ bool LH_JKXR_ProcessFallbackDamage(float yaw_deg, int damage) {
     LH_EventPacket pkt = lh_make_packet(
         (uint8_t)LH_BUS_CRITICAL_IMPACT,
         (uint8_t)LH_ZONE_TORSO,
-        (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS),
+        (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS |
+                   (heavy ? (uint16_t)LH_FLAG_BYPASS_LIMITER : (uint16_t)0u)),
         ux, 0.20f, uz,
-        heavy ? 0.28f : 0.12f,
-        lh_clampf((float)damage / 30.0f, 0.42f, 1.28f),
-        0.90f,
+        heavy ? 0.44f : 0.28f,
+        lh_clampf((float)damage / 34.0f, 0.36f, 1.25f),
+        0.92f,
         heavy ? 110.0f : 180.0f,
         -85.0f,
-        heavy ? 88.0f : 54.0f,
-        (uint8_t)LH_WAVE_SINE
+        heavy ? 115.0f : 96.0f,
+        (uint8_t)LH_WAVE_IMPULSE
     );
     return lh_emit_one("DamageBlaster", &pkt);
 }
@@ -1255,14 +1413,16 @@ bool LH_JKXR_ProcessDeath(void) {
         (uint16_t)(LH_FLAG_BYPASS_LIMITER | LH_FLAG_SUPPRESS_EMS),
         0.0f, 0.0f, 0.0f,
         1.35f,
-        1.25f,
+        1.28f,
         0.45f,
         30.0f,
         -12.0f,
         540.0f,
-        (uint8_t)LH_WAVE_SINE
+        (uint8_t)LH_WAVE_NOISE
     );
-    return lh_emit_one("PlayerDeath", &pkt);
+    bool ok = lh_emit_one("PlayerDeath", &pkt);
+    (void)LH_JKXR_StopAllSustained();
+    return ok;
 }
 
 /* ============================================================================
@@ -1386,76 +1546,145 @@ bool LH_JKXR_ProcessSaberEvent(
         case LH_JKXR_SABER_CLASH: {
             if (now - g_lh.last_saber_clash_ms < 80ULL) return false;
             g_lh.last_saber_clash_ms = now;
-            LH_EventPacket batch[3];
+            LH_EventPacket batch[5];
             size_t count = 0;
+            bool emit_ems = (g_lh.last_saber_clash_ems_ms == 0ULL) ||
+                            (now - g_lh.last_saber_clash_ems_ms >= LH_JKXR_EMS_PULSE_MIN_INTERVAL_MS);
+            if (emit_ems) {
+                g_lh.last_saber_clash_ems_ms = now;
+            }
+            const uint16_t vibro_sust_flags = (uint16_t)(
+                LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS | LH_FLAG_REPLACE_BY_HASH | LH_FLAG_SUSTAINED
+            );
             if (is_both) {
                 batch[count++] = lh_make_packet(
                     (uint8_t)LH_BUS_WEAPON_RECOIL, (uint8_t)LH_ZONE_ARM_LEFT,
-                    (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS),
+                    vibro_sust_flags,
                     -LH_TCS_ARM_X, LH_TCS_ARM_Y, LH_TCS_ARM_Z, 0.24f,
-                    0.96f * k, 1.0f, 240.0f, -95.0f, 78.0f, (uint8_t)LH_WAVE_SQUARE
+                    0.90f * k, 0.96f, 235.0f, -85.0f, 110.0f, (uint8_t)LH_WAVE_SQUARE
                 );
                 batch[count++] = lh_make_packet(
                     (uint8_t)LH_BUS_WEAPON_RECOIL, (uint8_t)LH_ZONE_ARM_RIGHT,
-                    (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS),
+                    vibro_sust_flags,
                     LH_TCS_ARM_X, LH_TCS_ARM_Y, LH_TCS_ARM_Z, 0.24f,
-                    0.96f * k, 1.0f, 240.0f, -95.0f, 78.0f, (uint8_t)LH_WAVE_SQUARE
+                    0.90f * k, 0.96f, 235.0f, -85.0f, 110.0f, (uint8_t)LH_WAVE_SQUARE
                 );
             } else {
                 batch[count++] = lh_make_packet(
                     (uint8_t)LH_BUS_WEAPON_RECOIL, arm_z,
-                    (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS),
+                    vibro_sust_flags,
                     arm_x, LH_TCS_ARM_Y, LH_TCS_ARM_Z, 0.24f,
-                    1.02f * k, 1.0f, 245.0f, -95.0f, 78.0f, (uint8_t)LH_WAVE_SQUARE
+                    0.94f * k, 0.96f, 240.0f, -85.0f, 110.0f, (uint8_t)LH_WAVE_SQUARE
                 );
             }
             batch[count++] = lh_make_packet(
                 (uint8_t)LH_BUS_WEAPON_RECOIL, (uint8_t)LH_ZONE_TORSO,
-                (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS),
-                is_both ? 0.0f : sh_x, LH_TCS_SHOULDER_Y, LH_TCS_SHOULDER_FRONT_Z, 0.40f,
-                0.70f * k, 0.85f, 165.0f, -65.0f, 88.0f, (uint8_t)LH_WAVE_TRIANGLE
+                vibro_sust_flags,
+                is_both ? 0.0f : sh_x, LH_TCS_SHOULDER_Y, LH_TCS_SHOULDER_FRONT_Z, 0.44f,
+                0.68f * k, 0.85f, 165.0f, -65.0f, 115.0f, (uint8_t)LH_WAVE_NOISE
             );
+            if (emit_ems) {
+                const uint16_t ems_pulse_flags = (uint16_t)(
+                    LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS | LH_FLAG_SUPPRESS_VIBRO
+                );
+                if (is_both) {
+                    batch[count++] = lh_make_packet(
+                        (uint8_t)LH_BUS_WEAPON_RECOIL, (uint8_t)LH_ZONE_ARM_LEFT,
+                        ems_pulse_flags,
+                        -LH_TCS_ARM_X, LH_TCS_ARM_Y, LH_TCS_ARM_Z, 0.24f,
+                        0.84f * k, 1.0f, 240.0f, -95.0f, 55.0f, (uint8_t)LH_WAVE_SQUARE
+                    );
+                    batch[count++] = lh_make_packet(
+                        (uint8_t)LH_BUS_WEAPON_RECOIL, (uint8_t)LH_ZONE_ARM_RIGHT,
+                        ems_pulse_flags,
+                        LH_TCS_ARM_X, LH_TCS_ARM_Y, LH_TCS_ARM_Z, 0.24f,
+                        0.84f * k, 1.0f, 240.0f, -95.0f, 55.0f, (uint8_t)LH_WAVE_SQUARE
+                    );
+                } else {
+                    batch[count++] = lh_make_packet(
+                        (uint8_t)LH_BUS_WEAPON_RECOIL, arm_z,
+                        ems_pulse_flags,
+                        arm_x, LH_TCS_ARM_Y, LH_TCS_ARM_Z, 0.24f,
+                        0.88f * k, 1.0f, 245.0f, -95.0f, 55.0f, (uint8_t)LH_WAVE_SQUARE
+                    );
+                }
+            }
+            lh_mark_sustained_active(LH_JKXR_SUST_SABER_CLASH, now);
             return lh_emit_batch("SaberClash", batch, count);
         }
 
         case LH_JKXR_SABER_LOCK: {
-            if (now - g_lh.last_saber_lock_ms < 90ULL) return false;
+            if (now - g_lh.last_saber_lock_ms < 75ULL) return false;
             g_lh.last_saber_lock_ms = now;
-            LH_EventPacket batch[3];
+            LH_EventPacket batch[5];
             size_t count = 0;
+            bool emit_ems = (g_lh.last_saber_lock_ems_ms == 0ULL) ||
+                            (now - g_lh.last_saber_lock_ems_ms >= LH_JKXR_EMS_PULSE_MIN_INTERVAL_MS);
+            if (emit_ems) {
+                g_lh.last_saber_lock_ems_ms = now;
+            }
+            const uint16_t vibro_sust_flags = (uint16_t)(
+                LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS | LH_FLAG_REPLACE_BY_HASH | LH_FLAG_SUSTAINED
+            );
             batch[count++] = lh_make_packet(
                 (uint8_t)LH_BUS_WEAPON_RECOIL, (uint8_t)LH_ZONE_ARM_LEFT,
-                (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS),
+                vibro_sust_flags,
                 -LH_TCS_ARM_X, LH_TCS_ARM_Y, LH_TCS_ARM_Z, 0.26f,
-                0.86f * k, 0.92f, 210.0f, 28.0f, 84.0f, (uint8_t)LH_WAVE_SQUARE
+                0.84f * k, 0.90f, 205.0f, 25.0f, 100.0f, (uint8_t)LH_WAVE_SQUARE
             );
             batch[count++] = lh_make_packet(
                 (uint8_t)LH_BUS_WEAPON_RECOIL, (uint8_t)LH_ZONE_ARM_RIGHT,
-                (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS),
+                vibro_sust_flags,
                 LH_TCS_ARM_X, LH_TCS_ARM_Y, LH_TCS_ARM_Z, 0.26f,
-                0.86f * k, 0.92f, 210.0f, 28.0f, 84.0f, (uint8_t)LH_WAVE_SQUARE
+                0.84f * k, 0.90f, 205.0f, 25.0f, 100.0f, (uint8_t)LH_WAVE_SQUARE
             );
             batch[count++] = lh_make_packet(
                 (uint8_t)LH_BUS_WEAPON_RECOIL, (uint8_t)LH_ZONE_TORSO,
-                (uint16_t)LH_FLAG_SUPPRESS_EMS,
+                (uint16_t)(LH_FLAG_SUPPRESS_EMS | LH_FLAG_REPLACE_BY_HASH | LH_FLAG_SUSTAINED),
                 0.0f, 0.42f, 0.95f, 0.62f,
-                0.68f * k, 0.68f, 125.0f, 18.0f, 95.0f, (uint8_t)LH_WAVE_TRIANGLE
+                0.68f * k, 0.68f, 125.0f, 18.0f, 105.0f, (uint8_t)LH_WAVE_NOISE
             );
+            if (emit_ems) {
+                const uint16_t ems_pulse_flags = (uint16_t)(
+                    LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS | LH_FLAG_SUPPRESS_VIBRO
+                );
+                batch[count++] = lh_make_packet(
+                    (uint8_t)LH_BUS_WEAPON_RECOIL, (uint8_t)LH_ZONE_ARM_LEFT,
+                    ems_pulse_flags,
+                    -LH_TCS_ARM_X, LH_TCS_ARM_Y, LH_TCS_ARM_Z, 0.26f,
+                    0.82f * k, 0.92f, 210.0f, 28.0f, 55.0f, (uint8_t)LH_WAVE_SQUARE
+                );
+                batch[count++] = lh_make_packet(
+                    (uint8_t)LH_BUS_WEAPON_RECOIL, (uint8_t)LH_ZONE_ARM_RIGHT,
+                    ems_pulse_flags,
+                    LH_TCS_ARM_X, LH_TCS_ARM_Y, LH_TCS_ARM_Z, 0.26f,
+                    0.82f * k, 0.92f, 210.0f, 28.0f, 55.0f, (uint8_t)LH_WAVE_SQUARE
+                );
+            }
+            lh_mark_sustained_active(LH_JKXR_SUST_SABER_LOCK, now);
             return lh_emit_batch("SaberLock", batch, count);
         }
 
         case LH_JKXR_SABER_DEFLECT: {
             if (now - g_lh.last_saber_deflect_ms < 55ULL) return false;
             g_lh.last_saber_deflect_ms = now;
-            /* Crisp, snappy bolt deflection flick right on the deflecting hand/arm */
-            LH_EventPacket pkt = lh_make_packet(
+            /* Crisp bolt deflection flick on deflecting hand + upper-chest/shoulder accent */
+            LH_EventPacket batch[2];
+            batch[0] = lh_make_packet(
                 (uint8_t)LH_BUS_WEAPON_RECOIL,
                 is_right ? (uint8_t)LH_ZONE_HAND_RIGHT : (uint8_t)LH_ZONE_HAND_LEFT,
                 (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS),
                 is_right ? LH_TCS_HAND_X : -LH_TCS_HAND_X, LH_TCS_HAND_Y, LH_TCS_HAND_Z, 0.16f,
-                0.82f * k, 1.0f, 275.0f, -135.0f, 42.0f, (uint8_t)LH_WAVE_IMPULSE
+                0.82f * k, 1.0f, 275.0f, -135.0f, 44.0f, (uint8_t)LH_WAVE_IMPULSE
             );
-            return lh_emit_one("SaberDeflect", &pkt);
+            batch[1] = lh_make_packet(
+                (uint8_t)LH_BUS_WEAPON_RECOIL,
+                (uint8_t)LH_ZONE_TORSO,
+                (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS),
+                sh_x, LH_TCS_SHOULDER_Y, LH_TCS_SHOULDER_FRONT_Z, 0.36f,
+                0.48f * k, 0.85f, 155.0f, -65.0f, 75.0f, (uint8_t)LH_WAVE_TRIANGLE
+            );
+            return lh_emit_batch("SaberDeflect", batch, 2);
         }
 
         case LH_JKXR_SABER_HIT_FLESH: {
@@ -1556,6 +1785,7 @@ static bool lh_emit_weapon_recoil(
     float decay_ms,
     uint8_t wave_shape,
     float shoulder_ratio,
+    float torso_spread,
     float offhand_ratio,
     bool prefer_ems
 ) {
@@ -1586,23 +1816,23 @@ static bool lh_emit_weapon_recoil(
         wave_shape
     );
 
-    /* 2. Shoulder stock kick on upper chest (vibro vest, torso_decay >= 58 ms, SUPPRESS_EMS) */
+    /* 2. Shoulder stock kick on upper chest (vibro vest, torso_decay >= 85 ms, SUPPRESS_EMS) */
     float eff_shoulder = shoulder_ratio;
     if (is_stabilised && shoulder_ratio > 0.05f) {
         eff_shoulder = lh_clampf(eff_shoulder + 0.14f, 0.58f, 1.18f);
     }
     if (eff_shoulder > 0.05f) {
         float torso_decay_ms = decay_ms * 1.35f;
-        if (torso_decay_ms < 58.0f) {
-            torso_decay_ms = 58.0f;
+        if (torso_decay_ms < 85.0f) {
+            torso_decay_ms = 85.0f;
         }
-        float torso_spread = (eff_shoulder >= 0.98f) ? 1.05f : 0.36f;
+        float spread = lh_clampf((torso_spread > 0.05f) ? torso_spread : 0.42f, 0.25f, 1.35f);
         batch[count++] = lh_make_packet(
             (uint8_t)LH_BUS_WEAPON_RECOIL,
             (uint8_t)LH_ZONE_TORSO,
             shoulder_flags,
             sh_x, LH_TCS_SHOULDER_Y, LH_TCS_SHOULDER_FRONT_Z,
-            torso_spread,
+            spread,
             energy * eff_shoulder,
             lh_clampf(sharpness * 0.85f, 0.30f, 0.90f),
             lh_clampf(freq_hz * 0.82f, 25.0f, 220.0f),
@@ -1651,7 +1881,7 @@ bool LH_JKXR_ProcessWeaponFire(
             return lh_emit_weapon_recoil(
                 "StunBaton", right_handed, false,
                 0.78f, 0.96f, 265.0f, 35.0f, 68.0f,
-                (uint8_t)LH_WAVE_SQUARE, 0.25f, 0.0f, true
+                (uint8_t)LH_WAVE_SQUARE, 0.25f, 0.30f, 0.0f, true
             );
 
         case LH_JKXR_WEAP_BRYAR_PISTOL:
@@ -1659,13 +1889,13 @@ bool LH_JKXR_ProcessWeaponFire(
                 return lh_emit_weapon_recoil(
                     "BryarPistolCharged", right_handed, weapon_stabilised,
                     0.68f + 0.48f * c, 0.94f, 175.0f - 35.0f * c, -65.0f, 56.0f + 38.0f * c,
-                    (uint8_t)LH_WAVE_TRIANGLE, 0.56f + 0.24f * c, 0.48f, true
+                    (uint8_t)LH_WAVE_TRIANGLE, 0.56f + 0.24f * c, 0.44f, 0.48f, true
                 );
             }
             return lh_emit_weapon_recoil(
                 "BryarPistol", right_handed, weapon_stabilised,
                 0.58f, 0.90f, 165.0f, -58.0f, 44.0f,
-                (uint8_t)LH_WAVE_SINE, 0.46f, 0.40f, true
+                (uint8_t)LH_WAVE_IMPULSE, 0.46f, 0.34f, 0.40f, true
             );
 
         case LH_JKXR_WEAP_E11_BLASTER:
@@ -1673,27 +1903,27 @@ bool LH_JKXR_ProcessWeaponFire(
                 return lh_emit_weapon_recoil(
                     "E11BlasterAlt", right_handed, weapon_stabilised,
                     0.66f, 0.90f, 152.0f, -50.0f, 42.0f,
-                    (uint8_t)LH_WAVE_TRIANGLE, 0.66f, 0.54f, true
+                    (uint8_t)LH_WAVE_TRIANGLE, 0.66f, 0.46f, 0.54f, true
                 );
             }
             return lh_emit_weapon_recoil(
                 "E11Blaster", right_handed, weapon_stabilised,
                 0.72f, 0.92f, 145.0f, -52.0f, 48.0f,
-                (uint8_t)LH_WAVE_SINE, 0.70f, 0.56f, true
+                (uint8_t)LH_WAVE_IMPULSE, 0.70f, 0.48f, 0.56f, true
             );
 
         case LH_JKXR_WEAP_DISRUPTOR:
             if (alt_fire) {
                 return lh_emit_weapon_recoil(
                     "DisruptorSniper", right_handed, weapon_stabilised,
-                    0.96f + 0.42f * c, 0.98f, 225.0f - 30.0f * c, -135.0f, 88.0f + 42.0f * c,
-                    (uint8_t)LH_WAVE_SQUARE, 0.92f + 0.16f * c, 0.72f, true
+                    0.96f + 0.36f * c, 0.98f, 225.0f - 30.0f * c, -135.0f, 88.0f + 42.0f * c,
+                    (uint8_t)LH_WAVE_SQUARE, 0.92f + 0.16f * c, 0.95f, 0.72f, true
                 );
             }
             return lh_emit_weapon_recoil(
                 "Disruptor", right_handed, weapon_stabilised,
                 0.76f, 0.95f, 210.0f, -95.0f, 54.0f,
-                (uint8_t)LH_WAVE_SQUARE, 0.64f, 0.50f, true
+                (uint8_t)LH_WAVE_SQUARE, 0.64f, 0.52f, 0.50f, true
             );
 
         case LH_JKXR_WEAP_BOWCASTER:
@@ -1701,13 +1931,13 @@ bool LH_JKXR_ProcessWeaponFire(
                 return lh_emit_weapon_recoil(
                     "BowcasterCharged", right_handed, weapon_stabilised,
                     0.92f + 0.34f * c, 0.94f, 92.0f - 18.0f * c, -45.0f, 86.0f + 36.0f * c,
-                    (uint8_t)LH_WAVE_TRIANGLE, 0.88f + 0.14f * c, 0.70f, true
+                    (uint8_t)LH_WAVE_TRIANGLE, 0.88f + 0.14f * c, 0.78f, 0.70f, true
                 );
             }
             return lh_emit_weapon_recoil(
                 "Bowcaster", right_handed, weapon_stabilised,
                 0.86f, 0.92f, 102.0f, -48.0f, 72.0f,
-                (uint8_t)LH_WAVE_TRIANGLE, 0.82f, 0.64f, true
+                (uint8_t)LH_WAVE_TRIANGLE, 0.82f, 0.68f, 0.64f, true
             );
 
         case LH_JKXR_WEAP_HEAVY_REPEATER:
@@ -1715,27 +1945,27 @@ bool LH_JKXR_ProcessWeaponFire(
                 return lh_emit_weapon_recoil(
                     "RepeaterConcussion", right_handed, weapon_stabilised,
                     1.08f, 0.90f, 58.0f, -24.0f, 128.0f,
-                    (uint8_t)LH_WAVE_NOISE, 0.98f, 0.78f, true
+                    (uint8_t)LH_WAVE_NOISE, 0.98f, 1.02f, 0.78f, true
                 );
             }
             return lh_emit_weapon_recoil(
                 "HeavyRepeater", right_handed, weapon_stabilised,
                 0.68f, 0.88f, 128.0f, -42.0f, 38.0f,
-                (uint8_t)LH_WAVE_SINE, 0.72f, 0.56f, true
+                (uint8_t)LH_WAVE_IMPULSE, 0.72f, 0.58f, 0.56f, true
             );
 
         case LH_JKXR_WEAP_DEMP2:
             if (alt_fire) {
                 return lh_emit_weapon_recoil(
                     "DEMP2Overload", right_handed, weapon_stabilised,
-                    0.98f + 0.38f * c, 0.98f, 245.0f, 45.0f, 120.0f + 50.0f * c,
-                    (uint8_t)LH_WAVE_SQUARE, 0.96f, 0.76f, true
+                    0.98f + 0.34f * c, 0.98f, 245.0f, 45.0f, 120.0f + 50.0f * c,
+                    (uint8_t)LH_WAVE_SQUARE, 0.96f, 0.92f, 0.76f, true
                 );
             }
             return lh_emit_weapon_recoil(
                 "DEMP2", right_handed, weapon_stabilised,
                 0.80f, 0.96f, 255.0f, 30.0f, 64.0f,
-                (uint8_t)LH_WAVE_SQUARE, 0.68f, 0.56f, true
+                (uint8_t)LH_WAVE_SQUARE, 0.68f, 0.64f, 0.56f, true
             );
 
         case LH_JKXR_WEAP_FLECHETTE:
@@ -1743,13 +1973,13 @@ bool LH_JKXR_ProcessWeaponFire(
                 return lh_emit_weapon_recoil(
                     "FlechetteMine", right_handed, weapon_stabilised,
                     0.88f, 0.88f, 78.0f, -28.0f, 94.0f,
-                    (uint8_t)LH_WAVE_TRIANGLE, 0.82f, 0.64f, true
+                    (uint8_t)LH_WAVE_TRIANGLE, 0.82f, 0.75f, 0.64f, true
                 );
             }
             return lh_emit_weapon_recoil(
                 "Flechette", right_handed, weapon_stabilised,
                 1.08f, 0.94f, 62.0f, -30.0f, 96.0f,
-                (uint8_t)LH_WAVE_NOISE, 1.02f, 0.78f, true
+                (uint8_t)LH_WAVE_NOISE, 1.02f, 0.85f, 0.78f, true
             );
 
         case LH_JKXR_WEAP_ROCKET_LAUNCHER: {
@@ -1790,7 +2020,7 @@ bool LH_JKXR_ProcessWeaponFire(
                 return lh_emit_weapon_recoil(
                     "ConcussionBeam", right_handed, weapon_stabilised,
                     1.06f, 0.98f, 205.0f, -110.0f, 118.0f,
-                    (uint8_t)LH_WAVE_SQUARE, 0.94f, 0.76f, true
+                    (uint8_t)LH_WAVE_SQUARE, 0.94f, 0.98f, 0.76f, true
                 );
             }
             /* Stouker Concussion Rifle primary: massive dual-arm + chest shockwave */
@@ -1821,14 +2051,14 @@ bool LH_JKXR_ProcessWeaponFire(
             return lh_emit_weapon_recoil(
                 "ThermalDetonator", right_handed, false,
                 0.50f, 0.62f, 108.0f, -26.0f, 54.0f,
-                (uint8_t)LH_WAVE_SINE, 0.16f, 0.0f, false
+                (uint8_t)LH_WAVE_SINE, 0.16f, 0.42f, 0.0f, false
             );
 
         case LH_JKXR_WEAP_TRIP_MINE:
             return lh_emit_weapon_recoil(
                 "TripMinePlace", right_handed, false,
                 0.38f, 0.80f, 185.0f, -40.0f, 36.0f,
-                (uint8_t)LH_WAVE_IMPULSE, 0.0f, 0.0f, false
+                (uint8_t)LH_WAVE_IMPULSE, 0.0f, 0.0f, 0.0f, false
             );
 
         case LH_JKXR_WEAP_DET_PACK:
@@ -1845,7 +2075,7 @@ bool LH_JKXR_ProcessWeaponFire(
             return lh_emit_weapon_recoil(
                 "DetPackPlace", right_handed, false,
                 0.44f, 0.72f, 140.0f, -30.0f, 48.0f,
-                (uint8_t)LH_WAVE_IMPULSE, 0.14f, 0.0f, false
+                (uint8_t)LH_WAVE_IMPULSE, 0.14f, 0.42f, 0.0f, false
             );
 
         case LH_JKXR_WEAP_EMPLACED_GUN: {
@@ -1905,13 +2135,13 @@ bool LH_JKXR_ProcessMelee(LH_JKXR_HandSel hand, bool right_handed, bool did_hit)
         return lh_emit_weapon_recoil(
             "MeleeHit", is_right, false,
             0.86f, 0.92f, 108.0f, -44.0f, 74.0f,
-            (uint8_t)LH_WAVE_TRIANGLE, 0.52f, 0.0f, true
+            (uint8_t)LH_WAVE_TRIANGLE, 0.52f, 0.40f, 0.0f, true
         );
     }
     return lh_emit_weapon_recoil(
         "MeleeSwing", is_right, false,
         0.28f, 0.34f, 74.0f, -18.0f, 44.0f,
-        (uint8_t)LH_WAVE_SINE, 0.0f, 0.0f, false
+        (uint8_t)LH_WAVE_SINE, 0.0f, 0.0f, 0.0f, false
     );
 }
 
@@ -1998,42 +2228,92 @@ bool LH_JKXR_ProcessForcePower(
         case LH_JKXR_FORCE_LIGHTNING: {
             if (now - g_lh.last_force_lightning_ms < 70ULL) return false;
             g_lh.last_force_lightning_ms = now;
-            LH_EventPacket batch[2];
+            LH_EventPacket batch[4];
             size_t count = 0;
+            bool emit_ems = (g_lh.last_force_lightning_ems_ms == 0ULL) ||
+                            (now - g_lh.last_force_lightning_ems_ms >= LH_JKXR_EMS_PULSE_MIN_INTERVAL_MS);
+            if (emit_ems) {
+                g_lh.last_force_lightning_ems_ms = now;
+            }
+            const uint16_t vibro_sust_flags = (uint16_t)(
+                LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS | LH_FLAG_REPLACE_BY_HASH | LH_FLAG_SUSTAINED
+            );
             if (two_handed) {
                 batch[count++] = lh_make_packet(
                     (uint8_t)LH_BUS_WEAPON_RECOIL, (uint8_t)LH_ZONE_ARM_LEFT,
-                    (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS),
+                    vibro_sust_flags,
                     -LH_TCS_ARM_X, LH_TCS_ARM_Y, LH_TCS_ARM_Z, 0.32f,
-                    0.96f * k, 0.98f, 275.0f, 45.0f, 66.0f, (uint8_t)LH_WAVE_SQUARE
+                    0.92f * k, 0.96f, 265.0f, 45.0f, 105.0f, (uint8_t)LH_WAVE_SQUARE
                 );
                 batch[count++] = lh_make_packet(
                     (uint8_t)LH_BUS_WEAPON_RECOIL, (uint8_t)LH_ZONE_ARM_RIGHT,
-                    (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS),
+                    vibro_sust_flags,
                     LH_TCS_ARM_X, LH_TCS_ARM_Y, LH_TCS_ARM_Z, 0.32f,
-                    0.96f * k, 0.98f, 275.0f, 45.0f, 66.0f, (uint8_t)LH_WAVE_SQUARE
+                    0.92f * k, 0.96f, 265.0f, 45.0f, 105.0f, (uint8_t)LH_WAVE_SQUARE
                 );
+                if (emit_ems) {
+                    const uint16_t ems_pulse_flags = (uint16_t)(
+                        LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS | LH_FLAG_SUPPRESS_VIBRO
+                    );
+                    batch[count++] = lh_make_packet(
+                        (uint8_t)LH_BUS_WEAPON_RECOIL, (uint8_t)LH_ZONE_ARM_LEFT,
+                        ems_pulse_flags,
+                        -LH_TCS_ARM_X, LH_TCS_ARM_Y, LH_TCS_ARM_Z, 0.32f,
+                        0.88f * k, 0.98f, 275.0f, 45.0f, 55.0f, (uint8_t)LH_WAVE_SQUARE
+                    );
+                    batch[count++] = lh_make_packet(
+                        (uint8_t)LH_BUS_WEAPON_RECOIL, (uint8_t)LH_ZONE_ARM_RIGHT,
+                        ems_pulse_flags,
+                        LH_TCS_ARM_X, LH_TCS_ARM_Y, LH_TCS_ARM_Z, 0.32f,
+                        0.88f * k, 0.98f, 275.0f, 45.0f, 55.0f, (uint8_t)LH_WAVE_SQUARE
+                    );
+                }
             } else {
                 batch[count++] = lh_make_packet(
                     (uint8_t)LH_BUS_WEAPON_RECOIL, f_zone,
-                    (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS),
+                    vibro_sust_flags,
                     f_arm_x, LH_TCS_ARM_Y, LH_TCS_ARM_Z, 0.32f,
-                    0.94f * k, 0.98f, 275.0f, 45.0f, 66.0f, (uint8_t)LH_WAVE_SQUARE
+                    0.90f * k, 0.96f, 265.0f, 45.0f, 105.0f, (uint8_t)LH_WAVE_SQUARE
                 );
+                if (emit_ems) {
+                    batch[count++] = lh_make_packet(
+                        (uint8_t)LH_BUS_WEAPON_RECOIL, f_zone,
+                        (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS | LH_FLAG_SUPPRESS_VIBRO),
+                        f_arm_x, LH_TCS_ARM_Y, LH_TCS_ARM_Z, 0.32f,
+                        0.86f * k, 0.98f, 275.0f, 45.0f, 55.0f, (uint8_t)LH_WAVE_SQUARE
+                    );
+                }
             }
+            lh_mark_sustained_active(LH_JKXR_SUST_FORCE_LIGHTNING, now);
             return lh_emit_batch("ForceLightning", batch, count);
         }
 
         case LH_JKXR_FORCE_GRIP: {
-            if (now - g_lh.last_force_grip_ms < 110ULL) return false;
+            if (now - g_lh.last_force_grip_ms < 75ULL) return false;
             g_lh.last_force_grip_ms = now;
-            LH_EventPacket pkt = lh_make_packet(
+            LH_EventPacket batch[2];
+            size_t count = 0;
+            bool emit_ems = (g_lh.last_force_grip_ems_ms == 0ULL) ||
+                            (now - g_lh.last_force_grip_ems_ms >= LH_JKXR_EMS_PULSE_MIN_INTERVAL_MS);
+            if (emit_ems) {
+                g_lh.last_force_grip_ems_ms = now;
+            }
+            batch[count++] = lh_make_packet(
                 (uint8_t)LH_BUS_WEAPON_RECOIL, f_zone,
-                (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS),
+                (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS | LH_FLAG_REPLACE_BY_HASH | LH_FLAG_SUSTAINED),
                 f_arm_x, LH_TCS_ARM_Y, LH_TCS_ARM_Z, 0.26f,
-                0.76f * k, 0.72f, 72.0f, -14.0f, 105.0f, (uint8_t)LH_WAVE_TRIANGLE
+                0.76f * k, 0.68f, 72.0f, -14.0f, 100.0f, (uint8_t)LH_WAVE_NOISE
             );
-            return lh_emit_one("ForceGrip", &pkt);
+            if (emit_ems) {
+                batch[count++] = lh_make_packet(
+                    (uint8_t)LH_BUS_WEAPON_RECOIL, f_zone,
+                    (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS | LH_FLAG_SUPPRESS_VIBRO),
+                    f_arm_x, LH_TCS_ARM_Y, LH_TCS_ARM_Z, 0.26f,
+                    0.72f * k, 0.72f, 76.0f, -14.0f, 55.0f, (uint8_t)LH_WAVE_TRIANGLE
+                );
+            }
+            lh_mark_sustained_active(LH_JKXR_SUST_FORCE_GRIP, now);
+            return lh_emit_batch("ForceGrip", batch, count);
         }
 
         case LH_JKXR_FORCE_DRAIN: {
@@ -2139,20 +2419,14 @@ bool LH_JKXR_ProcessForcePower(
         }
 
         case LH_JKXR_FORCE_RAGE: {
-            LH_EventPacket batch[2];
-            batch[0] = lh_make_packet(
+            /* Central Z=0.0 maps symmetrically across front and back vest planes */
+            LH_EventPacket pkt = lh_make_packet(
                 (uint8_t)LH_BUS_PLAYER_VITALS, (uint8_t)LH_ZONE_TORSO,
                 (uint16_t)(LH_FLAG_BYPASS_LIMITER | LH_FLAG_SUPPRESS_EMS),
-                0.0f, 0.25f, 1.0f, 1.18f,
-                1.14f * k, 0.58f, 38.0f, 82.0f, 350.0f, (uint8_t)LH_WAVE_TRIANGLE
+                0.0f, 0.22f, 0.0f, 1.25f,
+                1.15f * k, 0.54f, 38.0f, 82.0f, 350.0f, (uint8_t)LH_WAVE_TRIANGLE
             );
-            batch[1] = lh_make_packet(
-                (uint8_t)LH_BUS_PLAYER_VITALS, (uint8_t)LH_ZONE_TORSO,
-                (uint16_t)(LH_FLAG_BYPASS_LIMITER | LH_FLAG_SUPPRESS_EMS),
-                0.0f, 0.20f, -1.0f, 1.18f,
-                0.96f * k, 0.50f, 34.0f, 70.0f, 330.0f, (uint8_t)LH_WAVE_TRIANGLE
-            );
-            return lh_emit_batch("ForceRage", batch, 2);
+            return lh_emit_one("ForceRage", &pkt);
         }
 
         case LH_JKXR_FORCE_SENSE: {
@@ -2367,12 +2641,12 @@ bool LH_JKXR_ProcessFootstep(float speed_norm) {
         (uint8_t)LH_ZONE_FEET,
         (uint16_t)LH_FLAG_SUPPRESS_EMS,
         0.0f, LH_TCS_FEET_Y, 0.0f,
-        0.30f,
-        lh_clampf(0.16f * sp, 0.10f, 0.22f),
+        0.34f,
+        lh_clampf(0.18f * sp, 0.12f, 0.24f),
         0.35f,
         64.0f,
         -14.0f,
-        32.0f,
+        60.0f,
         (uint8_t)LH_WAVE_SINE
     );
     return lh_emit_one("Footstep", &pkt);
@@ -2420,8 +2694,8 @@ bool LH_JKXR_ProcessPickup(LH_JKXR_PickupKind kind, int amount, bool right_hande
             LH_EventPacket pkt = lh_make_packet(
                 (uint8_t)LH_BUS_UI_FEEDBACK, (uint8_t)LH_ZONE_TORSO,
                 (uint16_t)LH_FLAG_SUPPRESS_EMS,
-                right_handed ? 0.50f : -0.50f, -0.40f, 0.90f, 0.22f,
-                0.30f, 0.62f, 140.0f, 22.0f, 38.0f, (uint8_t)LH_WAVE_SINE
+                right_handed ? 0.50f : -0.50f, -0.40f, 0.90f, 0.32f,
+                0.34f, 0.68f, 140.0f, 22.0f, 65.0f, (uint8_t)LH_WAVE_TRIANGLE
             );
             return lh_emit_one("PickupAmmo", &pkt);
         }
@@ -2481,9 +2755,9 @@ bool LH_JKXR_ProcessUiEvent(
             g_lh.last_switch_ms = now;
             LH_EventPacket pkt = lh_make_packet(
                 (uint8_t)LH_BUS_UI_FEEDBACK, (uint8_t)LH_ZONE_TORSO,
-                (uint16_t)LH_FLAG_SUPPRESS_EMS,
-                right_handed ? 0.55f : -0.55f, -0.45f, 0.85f, 0.18f,
-                0.24f, 0.68f, 142.0f, -22.0f, 28.0f, (uint8_t)LH_WAVE_IMPULSE
+                (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS),
+                right_handed ? 0.55f : -0.55f, -0.45f, 0.85f, 0.28f,
+                0.28f, 0.86f, 142.0f, -22.0f, 38.0f, (uint8_t)LH_WAVE_IMPULSE
             );
             return lh_emit_one("WeaponSwitch", &pkt);
         }
@@ -2495,7 +2769,7 @@ bool LH_JKXR_ProcessUiEvent(
                 (uint8_t)LH_BUS_UI_FEEDBACK, hnd_z,
                 (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS),
                 hand_x, LH_TCS_HAND_Y, LH_TCS_HAND_Z, 0.15f,
-                0.24f, 0.82f, 185.0f, -35.0f, 24.0f, (uint8_t)LH_WAVE_IMPULSE
+                0.28f, 0.90f, 185.0f, -35.0f, 36.0f, (uint8_t)LH_WAVE_IMPULSE
             );
             return lh_emit_one("UseButton", &pkt);
         }
@@ -2507,7 +2781,7 @@ bool LH_JKXR_ProcessUiEvent(
                 (uint8_t)LH_BUS_UI_FEEDBACK, hnd_z,
                 (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS),
                 hand_x, LH_TCS_HAND_Y, LH_TCS_HAND_Z, 0.12f,
-                0.18f, 0.78f, 200.0f, -28.0f, 18.0f, (uint8_t)LH_WAVE_IMPULSE
+                0.22f, 0.90f, 200.0f, -28.0f, 35.0f, (uint8_t)LH_WAVE_IMPULSE
             );
             return lh_emit_one("SelectorTick", &pkt);
         }
@@ -2517,9 +2791,9 @@ bool LH_JKXR_ProcessUiEvent(
             g_lh.last_scope_ms = now;
             LH_EventPacket pkt = lh_make_packet(
                 (uint8_t)LH_BUS_UI_FEEDBACK, (uint8_t)LH_ZONE_HEAD,
-                (uint16_t)LH_FLAG_SUPPRESS_EMS,
+                (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS),
                 0.0f, LH_TCS_HEAD_Y, 0.65f, 0.25f,
-                0.22f, 0.70f, 165.0f, 35.0f, 32.0f, (uint8_t)LH_WAVE_SINE
+                0.24f, 0.85f, 165.0f, 35.0f, 40.0f, (uint8_t)LH_WAVE_IMPULSE
             );
             return lh_emit_one("ScopeZoom", &pkt);
         }
@@ -2532,7 +2806,7 @@ bool LH_JKXR_ProcessUiEvent(
                 (uint8_t)LH_BUS_UI_FEEDBACK, (uint8_t)LH_ZONE_HEAD,
                 (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS),
                 0.0f, LH_TCS_HEAD_Y, 0.70f, 0.22f,
-                0.20f, 0.80f, 175.0f, -38.0f, 28.0f, (uint8_t)LH_WAVE_IMPULSE
+                0.24f, 0.90f, 175.0f, -38.0f, 38.0f, (uint8_t)LH_WAVE_IMPULSE
             );
             return lh_emit_one("Flashlight", &pkt);
         }
@@ -2606,6 +2880,7 @@ void LH_JKXR_ProcessFrameState(
     g_lh.last_force_power = force_power;
 
     if (!in_game || is_dead || in_cinematic) {
+        (void)LH_JKXR_StopAllSustained();
         g_lh.next_heartbeat_dub_ms = 0;
         g_lh.was_stabilised        = weapon_stabilised;
         g_lh.was_dead              = is_dead;
@@ -2617,16 +2892,34 @@ void LH_JKXR_ProcessFrameState(
     }
     g_lh.was_dead = false;
 
+    /* 0. Wave 6 StopByHash when any sustained saber/force loop goes idle */
+    if (g_lh.active_sustained_mask != 0u) {
+        static const uint64_t k_sust_timeouts_ms[4] = { 160ULL, 160ULL, 150ULL, 180ULL };
+        uint32_t expired_mask = 0u;
+        for (int i = 0; i < 4; ++i) {
+            uint32_t bit = (1u << i);
+            if ((g_lh.active_sustained_mask & bit) != 0u &&
+                g_lh.sustained_last_tick_ms[i] != 0ULL &&
+                now_ms >= g_lh.sustained_last_tick_ms[i] &&
+                (now_ms - g_lh.sustained_last_tick_ms[i]) > k_sust_timeouts_ms[i]) {
+                expired_mask |= bit;
+            }
+        }
+        if (expired_mask != 0u) {
+            (void)lh_stop_sustained_mask(expired_mask);
+        }
+    }
+
     /* 1. Two-handed weapon stabilisation lock-in click on off-hand arm */
     if (weapon_stabilised && !g_lh.was_stabilised) {
         bool off_right = !right_handed;
         LH_EventPacket pkt = lh_make_packet(
             (uint8_t)LH_BUS_UI_FEEDBACK,
             off_right ? (uint8_t)LH_ZONE_ARM_RIGHT : (uint8_t)LH_ZONE_ARM_LEFT,
-            (uint16_t)LH_FLAG_SUPPRESS_EMS,
+            (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS),
             off_right ? LH_TCS_ARM_X : -LH_TCS_ARM_X, LH_TCS_ARM_Y, LH_TCS_ARM_Z,
             0.16f,
-            0.24f, 0.70f, 165.0f, -30.0f, 22.0f, (uint8_t)LH_WAVE_IMPULSE
+            0.26f, 0.90f, 165.0f, -30.0f, 36.0f, (uint8_t)LH_WAVE_IMPULSE
         );
         (void)lh_emit_one("StabiliseLock", &pkt);
     }
