@@ -9,7 +9,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VERSION_NAME="1.2.0.1"
+VERSION_NAME="1.2.0.2"
 APK_STAGED="${ROOT_DIR}/JKXR-${VERSION_NAME}-arm64.apk"
 APK_RELEASE="${ROOT_DIR}/Projects/Android/build/outputs/apk/release/jkxr-release.apk"
 APK_DEBUG="${ROOT_DIR}/Projects/Android/build/outputs/apk/debug/jkxr-debug.apk"

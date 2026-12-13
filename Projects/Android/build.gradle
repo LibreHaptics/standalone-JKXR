@@ -51,8 +51,8 @@ android {
 
     defaultConfig {
         applicationId "com.drbeef." + project.archivesBaseName
-        versionCode 71
-        versionName "1.2.0.1"
+        versionCode 72
+        versionName "1.2.0.2"
         minSdk 29
         targetSdk 34
 
