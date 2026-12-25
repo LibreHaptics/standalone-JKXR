@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-		android:versionCode="72"
-		android:versionName="1.2.0.2" android:installLocation="auto" >
+		android:versionCode="73"
+		android:versionName="1.2.0.3" android:installLocation="auto" >
 
 	<!-- Tell the system this app requires OpenGL ES 3.1. -->
 	<uses-feature android:glEsVersion="0x00030002" android:required="true"/>
@@ -21,6 +21,9 @@
 	<!-- Android 11+ package visibility for LibreHaptics Player Lite (:loom_service OOM binding) -->
 	<queries>
 		<package android:name="org.librehaptics.player.quest" />
+		<intent>
+			<action android:name="org.librehaptics.player.quest.BIND_LOOM_SERVICE" />
+		</intent>
 	</queries>
 
 

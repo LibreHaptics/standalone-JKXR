@@ -82,7 +82,7 @@ import java.util.Vector;
 
 	// LibreHaptics Player Lite (:loom_service) OOM protection binding
 	private static final String LH_PLAYER_PACKAGE = "org.librehaptics.player.quest";
-	private static final String LH_LOOM_SERVICE   = "org.librehaptics.player.quest.LoomForegroundService";
+	private static final String LH_LOOM_SERVICE   = "org.librehaptics.player.quest.LoomBindService";
 	private static final String LH_BIND_ACTION    = "org.librehaptics.player.quest.BIND_LOOM_SERVICE";
 	private boolean mLoomServiceBound = false;
 	private final ServiceConnection mLoomServiceConnection = new ServiceConnection() {
@@ -91,6 +91,14 @@ import java.util.Vector;
 		}
 		@Override public void onServiceDisconnected( ComponentName name ) {
 			Log.i( TAG, "LibreHaptics :loom_service disconnected" );
+		}
+		@Override public void onBindingDied( ComponentName name ) {
+			Log.w( TAG, "LibreHaptics :loom_service binding died; will rebind on resume" );
+			unbindLibreHapticsService();
+		}
+		@Override public void onNullBinding( ComponentName name ) {
+			Log.w( TAG, "LibreHaptics :loom_service returned null binding; resetting state" );
+			unbindLibreHapticsService();
 		}
 	};
 
@@ -110,6 +118,12 @@ import java.util.Vector;
 			);
 			if ( mLoomServiceBound ) {
 				Log.i( TAG, "Requested binding to LibreHaptics Player Lite (:loom_service)" );
+			} else {
+				try {
+					unbindService( mLoomServiceConnection );
+				} catch ( Throwable ignored ) {
+					// Ignore partial bind cleanup error
+				}
 			}
 		} catch ( Throwable t ) {
 			// LibreHaptics Player Lite not installed or unavailable - continue gameplay normally

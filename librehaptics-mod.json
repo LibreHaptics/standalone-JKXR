@@ -2,7 +2,7 @@
   "schemaVersion": 3,
   "id": "standalone-JKXR",
   "name": "JKXR (Jedi Outcast & Jedi Academy VR)",
-  "version": "1.2.0.2",
+  "version": "1.2.0.3",
   "author": "LibreHaptics / Team Beef",
   "description": "Jedi Outcast & Jedi Academy VR with full-body haptics. Feel lightsaber clashes and blaster deflections, Force powers, Star Wars weapon recoil, directional hits, shield breaks, explosions, and low-health heartbeat.",
   "protocols": ["LH Native"],
@@ -25,7 +25,7 @@
         "steps": [
           {
             "kind": "apk",
-            "fileName": "JKXR-1.2.0.2-arm64.apk",
+            "fileName": "JKXR-1.2.0.3-arm64.apk",
             "assetPattern": "JKXR-*-arm64.apk",
             "downloadUrl": "",
             "sha256": "",
